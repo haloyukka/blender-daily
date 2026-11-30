@@ -44,6 +44,10 @@ blender --background --python works/<作品フォルダ>/<スクリプト>.py --
 
 手元で一覧を確認したいときは `python scripts/build_gallery.py`。
 
+## トレーニング
+
+Blender の操作を身につけるための 4 週間メニューとチートシートは [training/](training/) にあります。
+
 ## ライセンス
 
 - コード（`.py` など）: [MIT License](LICENSE)
