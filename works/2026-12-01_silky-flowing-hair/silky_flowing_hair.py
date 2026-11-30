@@ -33,26 +33,28 @@ TIP_COLOR = (1.0, 0.52, 0.84, 1.0)      # 毛先のピンク
 SHADE1 = (0.70, 0.62, 0.95, 1.0)        # 1段目の影（地色に掛ける）
 SHADE2 = (0.46, 0.38, 0.82, 1.0)        # 2段目の影
 RING_COLOR = (0.96, 0.92, 1.0, 1.0)     # 天使の輪・ハイライト
-LINE_COLOR = (0.16, 0.08, 0.28, 1.0)    # 輪郭線
+LINE_COLOR = (0.30, 0.17, 0.48, 1.0)    # 輪郭線
 SCRUNCHIE_COLOR = (1.0, 0.30, 0.62, 1.0)  # ツインテールのシュシュ
 TIP_START = 0.55             # 毛先ピンクが始まる位置（0=根元, 1=毛先）
 CAP_CLUMPS = 40              # 頭の毛束の数（前髪・横髪・後ろ髪）
 BANG_CLUMPS = 9              # 前髪に足す毛束の数
-TAIL_CLUMPS = 26             # ツインテール1本あたりの毛束の数
+TAIL_CLUMPS = 40             # ツインテール1本あたりの毛束の数
+TAIL_FINE = 22               # ツインテールの外へ散る細い毛束の数
+FINE_STRANDS = 70            # 頭の上に重ねる細い毛束の数
 TAIL_LENGTH = 3.2            # ツインテールの長さ
 BANG_LENGTH = 1.15           # 前髪の長さ
 EYE_BANG = 0.40              # 片目にかかる前髪の追加の長さ
 WIND_ANGLE = 70.0            # ツインテールがなびく角度（度。0で真下）
 WAVE_AMP = 0.55              # ツインテールのうねりの大きさ
 WAVE_FREQ = 1.6              # うねりの回数
-OUTLINE = 0.012              # 輪郭線の太さ
+OUTLINE = 0.006              # 輪郭線の太さ
 AHOGE = True                 # アホ毛
 SEED = 1201
 RESOLUTION = (1080, 1350)    # SNS向け 4:5
 SAMPLES = 128
 TURNTABLE = False            # True で120フレームの回転アニメ
 
-POINTS = 28                  # 毛束1本の中心線の点の数
+POINTS = 40                  # 毛束1本の中心線の点の数
 RING_SEG = 12                # 毛束の断面の頂点数
 HEAD_Z = 2.55                # 頭の中心の高さ
 HEAD_R = (0.70, 0.80, 0.92)  # 頭（楕円体）の半径 x, y, z
@@ -220,11 +222,11 @@ def hair_material():
     nt.links.new(geo.outputs["Position"], sp.inputs[0])
     az = math_node(nt, "ARCTAN2", sp.outputs["Y"], sp.outputs["X"])
     zig = math_node(nt, "MULTIPLY",
-                    math_node(nt, "PINGPONG", math_node(nt, "MULTIPLY", az, 7.0), 1.0), 0.07)
+                    math_node(nt, "PINGPONG", math_node(nt, "MULTIPLY", az, 9.0), 1.0), 0.05)
     dz = math_node(nt, "ABSOLUTE",
                    math_node(nt, "SUBTRACT",
                              math_node(nt, "SUBTRACT", sp.outputs["Z"], HEAD_Z + RING_Z), zig))
-    ring = math_node(nt, "LESS_THAN", dz, 0.035)
+    ring = math_node(nt, "LESS_THAN", dz, 0.022)
     ring = math_node(nt, "MULTIPLY", ring, math_node(nt, "LESS_THAN", group, 0.5))
     # ツインテール：長さ方向の2本のハイライト帯
     zig2 = math_node(nt, "MULTIPLY",
@@ -375,10 +377,10 @@ def add_tube(bm, uvl, infl, path, r0, flat, group, rnd):
     put_uv(f, [(0.0, 0.0)] * RING_SEG)
 
 
-def grow(root, d, length, r0, flat, wind, wave, phase, turn=0.10, lift=0.0):
+def grow(root, d, length, r0, flat, wind, wave, phase, turn=0.10, lift=0.0, extra=0.0):
     """重力・風・うねりへ少しずつ向きを変えながら中心線を伸ばす"""
     step = length / (POINTS - 1)
-    layer = r0 * flat * 0.9 + 0.012
+    layer = r0 * flat * 0.9 + 0.012 + extra   # extra: 細い毛束を上に浮かせる
     p, pts = root.copy(), [root.copy()]
     wdir = Vector((1, 0, 0))
     up = Vector((0, 0, 1))
@@ -402,64 +404,80 @@ def build_hair(hair_mat, line_mat, scrunchie_mat):
     infl = bm.loops.layers.uv.new("Info")
     whorl = Vector((0.0, 0.30, 1.0)).normalized()   # つむじ（頭頂のやや後ろ）
 
-    # --- 頭の毛束（つむじから放射状：前髪・横髪・後ろ髪）。外側と内側の2層
+    def cap_clump(phi, beta, lf, r0, flat, extra, wave):
+        """つむじから向き phi へ1束。向きで長さを変えて前髪・横髪・後ろ髪にする"""
+        hv = Vector((math.cos(phi), math.sin(phi), 0.0))
+        rd = (whorl * math.cos(beta) + hv * math.sin(beta)).normalized()
+        root = head_point(rd)
+        nrm = head_normal(root)
+        v = hv + Vector((0, 0, -0.3))
+        d = (v - nrm * v.dot(nrm)).normalized()
+        front = max(0.0, -math.sin(phi))
+        side = abs(math.cos(phi))
+        back = max(0.0, math.sin(phi))
+        wsum = front ** 2 + side ** 2 + back ** 2
+        length = (BANG_LENGTH * front ** 2 + 2.3 * side ** 2 + 1.9 * back ** 2) / wsum
+        if front > 0.55 and math.cos(phi) < 0.1:
+            length += EYE_BANG * smoothstep(0.55, 0.9, front)   # 片目にかかる前髪
+        length *= lf * rng.uniform(0.94, 1.06)
+        wind = 0.12 * front + 0.45 * side * (1.0 if math.cos(phi) > 0 else 0.4)
+        pts = grow(root, d, length, r0, flat, wind, wave, rng.uniform(0, 3), turn=0.04, extra=extra)
+        add_tube(bm, uvl, infl, pts, r0, flat, 0.0, rng.random())
+
+    # --- 頭の毛束（つむじから放射状）。内側・外側の2層で地を埋める
     for layer_i, (count, beta, lf, rscale) in enumerate(((CAP_CLUMPS, 0.32, 1.0, 1.0),
                                                           (int(CAP_CLUMPS * 0.7), 0.18, 0.9, 1.1))):
         for j in range(count):
             phi = math.tau * (j + rng.uniform(-0.3, 0.3)) / count + layer_i * 0.08
-            hv = Vector((math.cos(phi), math.sin(phi), 0.0))
-            rd = (whorl * math.cos(beta) + hv * math.sin(beta)).normalized()
-            root = head_point(rd)
-            nrm = head_normal(root)
-            v = hv + Vector((0, 0, -0.3))
-            d = (v - nrm * v.dot(nrm)).normalized()
-            front = max(0.0, -math.sin(phi))
-            side = abs(math.cos(phi))
-            back = max(0.0, math.sin(phi))
-            wsum = front ** 2 + side ** 2 + back ** 2
-            length = (BANG_LENGTH * front ** 2 + 2.3 * side ** 2 + 1.9 * back ** 2) / wsum
-            if front > 0.55 and math.cos(phi) < 0.1:
-                length += EYE_BANG * smoothstep(0.55, 0.9, front)   # 片目にかかる前髪
-            length *= lf * rng.uniform(0.94, 1.06)
-            r0 = rng.uniform(0.15, 0.19) * rscale
-            wind = 0.12 * front + 0.45 * side * (1.0 if math.cos(phi) > 0 else 0.4)
-            pts = grow(root, d, length, r0, 0.30, wind, 0.08, rng.uniform(0, 3), turn=0.04)
-            add_tube(bm, uvl, infl, pts, r0, 0.30, 0.0, rng.random())
+            cap_clump(phi, beta, lf, rng.uniform(0.10, 0.13) * rscale, 0.32, 0.0, 0.08)
+    # 上に重ねる細い毛束（毛の流れを細かく見せる）
+    for j in range(FINE_STRANDS):
+        phi = rng.uniform(0, math.tau)
+        cap_clump(phi, rng.uniform(0.22, 0.42), rng.uniform(0.85, 1.05),
+                  rng.uniform(0.030, 0.050), 0.5, 0.045, 0.15)
 
-    # --- 前髪の追加の毛束（おでこ側を厚く）
-    for j in range(BANG_CLUMPS):
-        phi = math.radians(-90 + (j - (BANG_CLUMPS - 1) / 2) * 110 / BANG_CLUMPS
-                           + rng.uniform(-4, 4))
+    # --- 前髪の追加の毛束（おでこ側を厚く）＋細い毛束
+    for j in range(BANG_CLUMPS + BANG_CLUMPS * 2):
+        fine = j >= BANG_CLUMPS
+        if fine:
+            phi = math.radians(-90 + rng.uniform(-62, 62))
+        else:
+            phi = math.radians(-90 + (j - (BANG_CLUMPS - 1) / 2) * 110 / BANG_CLUMPS
+                               + rng.uniform(-4, 4))
         hv = Vector((math.cos(phi), math.sin(phi), 0.0))
         rd = (whorl * math.cos(0.55) + hv * math.sin(0.55)).normalized()
         root = head_point(rd)
         nrm = head_normal(root)
         v = hv + Vector((0, 0, -0.5))
         d = (v - nrm * v.dot(nrm)).normalized()
-        length = BANG_LENGTH * 0.85 * rng.uniform(0.92, 1.08)
-        if math.cos(phi) < -0.05 and math.cos(phi) > -0.55:
-            length += EYE_BANG                          # 片目にかかる前髪
-        r0 = rng.uniform(0.15, 0.19)
-        pts = grow(root, d, length, r0, 0.30, 0.10, 0.05, rng.uniform(0, 3), turn=0.05)
-        add_tube(bm, uvl, infl, pts, r0, 0.30, 0.0, rng.random())
+        length = BANG_LENGTH * 0.85 * rng.uniform(0.88, 1.10)
+        if -0.55 < math.cos(phi) < -0.05:
+            length += EYE_BANG * (rng.uniform(0.6, 1.0) if fine else 1.0)  # 片目にかかる前髪
+        r0 = rng.uniform(0.030, 0.050) if fine else rng.uniform(0.11, 0.14)
+        flat = 0.5 if fine else 0.32
+        pts = grow(root, d, length, r0, flat, 0.10, 0.10 if fine else 0.05,
+                   rng.uniform(0, 3), turn=0.05, extra=0.045 if fine else 0.0)
+        add_tube(bm, uvl, infl, pts, r0, flat, 0.0, rng.random())
 
-    # --- ツインテール（右は風に大きく、左は控えめに）
+    # --- ツインテール（右は風に大きく、左は控えめに）。太めの束＋外へ散る細い束
     for side, wind in ((1, 0.95), (-1, 0.25)):
         tie_dir = Vector((side * 0.85, 0.30, 0.55)).normalized()
         tie = head_point(tie_dir) + head_normal(head_point(tie_dir)) * 0.06
         out_dir = Vector((side * 0.9, 0.15, 0.45)).normalized()
         q = out_dir.to_track_quat("Z", "Y")
         phase = rng.uniform(0.0, 0.4)
-        for j in range(TAIL_CLUMPS):
+        for j in range(TAIL_CLUMPS + TAIL_FINE):
+            fine = j >= TAIL_CLUMPS
             a = rng.uniform(0, math.tau)
-            rr = 0.09 * math.sqrt(rng.random())
+            rr = (0.13 if fine else 0.09) * math.sqrt(rng.random())
             off = q @ Vector((rr * math.cos(a), rr * math.sin(a), 0))
             root = tie + off
-            d = (out_dir + off * 3.0).normalized()
-            length = TAIL_LENGTH * rng.uniform(0.82, 1.04)
-            r0 = rng.uniform(0.11, 0.15)
-            pts = grow(root, d, length, r0, 0.55, wind * rng.uniform(0.92, 1.06),
-                       WAVE_AMP * rng.uniform(0.85, 1.15), phase + rng.gauss(0, 0.25),
+            d = (out_dir + off * (4.5 if fine else 3.0)).normalized()
+            length = TAIL_LENGTH * (rng.uniform(0.75, 1.08) if fine else rng.uniform(0.82, 1.04))
+            r0 = rng.uniform(0.025, 0.042) if fine else rng.uniform(0.085, 0.115)
+            pts = grow(root, d, length, r0, 0.55, wind * rng.uniform(0.9, 1.08),
+                       WAVE_AMP * rng.uniform(0.85, 1.15) * (1.25 if fine else 1.0),
+                       phase + rng.gauss(0, 0.45 if fine else 0.25),
                        turn=0.10, lift=0.15)
             add_tube(bm, uvl, infl, pts, r0, 0.55, 1.0, rng.random())
         # シュシュ
@@ -479,7 +497,7 @@ def build_hair(hair_mat, line_mat, scrunchie_mat):
         root = head_point(Vector((0.05, -0.15, 1.0)))
         pts = [root + Vector((0.10 * t, -0.42 * t, 0.50 * math.sin(math.pi * t * 0.92)))
                for t in (i / (POINTS - 1) for i in range(POINTS))]
-        add_tube(bm, uvl, infl, pts, 0.05, 0.6, 2.0, 0.5)
+        add_tube(bm, uvl, infl, pts, 0.035, 0.6, 2.0, 0.5)
 
     # チューブは手で面を張ったので、法線を外向きにそろえる（輪郭線とトゥーンの向きに効く）
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
