@@ -25,6 +25,7 @@ Blender制作日記 2026-12-01 : ルナのベースモデル (Luna Base Model)
 import bpy
 import bmesh
 import math
+import random
 import sys
 from mathutils import Vector, Matrix, Euler
 
@@ -70,6 +71,9 @@ VOXEL = 0.004              # Remeshの細かさ（m）
 TEX_SIZE = 1024
 FACE_SPAN = 0.25
 FACE_ZC = -0.06
+HAIR_GROOVE = 0.35         # 毛束の溝の深さ（0で溝なし）
+HAIR_AO = 0.15             # すき間の暗さ（小さいほど暗い）
+HAIR_FLYAWAY = True        # 遊び毛を付ける
 FACE_PINCH = 0.2          # あごの絞り（小さいほど丸顔）
 EYE_X, EYE_Z = 0.125, -0.085     # 目の中心（頭のローカル）
 
@@ -368,7 +372,20 @@ def hair_material():
     ramp.color_ramp.elements[0].color = HAIR_TIP
     ramp.color_ramp.elements[1].color = HAIR_ROOT
     nt.links.new(mr.outputs[0], ramp.inputs["Fac"])
-    nt.links.new(ramp.outputs["Color"], b.inputs["Base Color"])
+    # 毛束のすき間・溝を暗くして立体感を出す（AO）
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.inputs["Distance"].default_value = 0.06
+    ao.samples = 8
+    shade = nt.nodes.new("ShaderNodeMapRange")
+    shade.inputs["To Min"].default_value = HAIR_AO
+    nt.links.new(ao.outputs["AO"], shade.inputs["Value"])
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs[0].default_value = 1.0
+    nt.links.new(ramp.outputs["Color"], mix.inputs[6])
+    nt.links.new(shade.outputs[0], mix.inputs[7])
+    nt.links.new(mix.outputs[2], b.inputs["Base Color"])
     add_noise_bump(m, 300.0, 0.1, stretch=(1.0, 1.0, 0.06))
     return m
 
@@ -655,10 +672,13 @@ def sph(az, el, r):
                             math.sin(e) * r))
 
 
-def lock(name, pts, width, thick, mat, parent, K=10, curl=0.25, taper=0.45, tip=0.0):
-    """pts に沿ってレンズ断面を掃引。taper から先を細くし、tip>0 なら毛先を切りそろえる"""
+def lock(name, pts, width, thick, mat, parent, K=32, bend=0.22, taper=0.45, tip=0.0,
+         grooves=2, curl=None):
+    """毛束：薄い三日月形の断面を pts に沿って掃引する。
+    外側の面に grooves 本の V 溝を入れ、両端は薄く尖らせる。tip=0 で毛先が尖る"""
     bm = bmesh.new()
     n = len(pts)
+    gpos = [(-0.55 + 1.1 * (g + 0.5) / grooves) if grooves > 0 else 9 for g in range(max(grooves, 1))]
     rings = []
     for i, p in enumerate(pts):
         t = i / (n - 1)
@@ -666,17 +686,22 @@ def lock(name, pts, width, thick, mat, parent, K=10, curl=0.25, taper=0.45, tip=
         out = (p - HAIR_C).normalized()
         B = T.cross(out).normalized()
         N = B.cross(T).normalized()
-        w = width * (1.0 - (1.0 - tip) * smoothstep(taper, 1.0, t) ** 1.2)
-        th = thick * (1.0 - 0.5 * t)
+        f = 1.0 - (1.0 - tip) * smoothstep(taper, 1.0, t) ** 1.1
+        w = width * f
+        th = thick * (1.0 - 0.45 * t) * (0.35 + 0.65 * f)
         if i == n - 1 and tip <= 0:
             rings.append([bm.verts.new(p)])
             continue
         ring = []
         for k in range(K):
             a = math.tau * k / K
-            c, s_ = math.cos(a), math.sin(a)
-            sy = math.copysign(abs(s_) ** 0.8, s_) * th / 2 + curl * th * (1 - c * c)
-            ring.append(bm.verts.new(p + B * (c * w / 2) + N * sy))
+            u, s_ = math.cos(a), math.sin(a)
+            sy = math.copysign(abs(s_) ** 0.75, s_) * th / 2
+            if s_ > 0 and grooves > 0:     # 外側の面だけに溝
+                g = sum(math.exp(-((u - gp) / 0.09) ** 2) for gp in gpos)
+                sy -= HAIR_GROOVE * th * g * s_
+            sy -= bend * w * u * u            # 両端を頭側へ反らせて三日月形に
+            ring.append(bm.verts.new(p + B * (u * w / 2) + N * sy))
         rings.append(ring)
     for ra, rb in zip(rings[:-1], rings[1:]):
         for k in range(K):
@@ -694,11 +719,13 @@ def lock(name, pts, width, thick, mat, parent, K=10, curl=0.25, taper=0.45, tip=
     return ob
 
 
-def path(az0, el0, az1, el1, r0, r1, n=16, bulge=0.0, flick=0.0):
+def path(az0, el0, az1, el1, r0, r1, n=18, bulge=0.0, flick=0.0, swing=0.0, flick_az=0.0):
+    """球面上の毛の通り道。bulge でふくらみ、flick で毛先を内(-)/外(+)へ、
+    swing で左右にS字、flick_az で毛先だけ横へはねる"""
     pts = []
     for i in range(n):
         t = i / (n - 1)
-        az = az0 + (az1 - az0) * t
+        az = az0 + (az1 - az0) * t + swing * math.sin(math.tau * 0.75 * t) + flick_az * t ** 3
         el = el0 + (el1 - el0) * t
         r = r0 + (r1 - r0) * t + bulge * math.sin(t * math.pi) + flick * t ** 4
         pts.append(sph(az, el, r))
@@ -707,7 +734,8 @@ def path(az0, el0, az1, el1, r0, r1, n=16, bulge=0.0, flick=0.0):
 
 def build_hair(mats, head):
     hm = mats["hair"]
-    # 頭頂のキャップ
+    rnd = random.Random(7)
+    # 頭頂のキャップ（毛束のすき間から見える下地）
     bm = bmesh.new()
     m = Matrix.Translation(HAIR_C) @ Matrix.Diagonal((0.345, 0.36, 0.37, 1.0))
     bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1.0, matrix=m)
@@ -722,25 +750,56 @@ def build_hair(mats, head):
     subsurf(cap, 1, 2)
 
     i = 0
-    # ぱっつん前髪：まゆの高さで切りそろえる
-    for k in range(11):
-        az = -62 + k * 12.4
-        el_end = 6 - 5 * (abs(az) / 62) ** 2
-        pts = path(az * 0.55, 66, az * 1.02, el_end, 0.365, 0.385, bulge=0.012)
-        lock("Bang%d" % i, pts, 0.11, 0.036, hm, head, taper=0.88, tip=0.55, curl=0.15)
-        i += 1
-    # 横の髪：耳の前をあごの高さまで。毛先は内へ
-    for side in (-1, 1):
-        for az0, az1, el1, w in [(70, 64, -50, 0.12), (82, 78, -52, 0.13), (94, 92, -50, 0.14), (104, 104, -52, 0.16)]:
-            pts = path(side * az0 * 0.85, 45, side * az1, el1 - 4, 0.36, 0.38, bulge=0.085, flick=-0.015)
-            lock("Side%d" % i, pts, w, 0.045, hm, head, curl=0.35, taper=0.7, tip=0.2)
+    # 前髪：毛先を尖らせ、長短を交互に。2層にずらして重ねる
+    for layer, (n_b, span, r0, wid) in enumerate(((9, 62, 0.362, 0.16), (6, 50, 0.376, 0.12))):
+        for k in range(n_b):
+            az = -span + k * 2 * span / (n_b - 1)
+            edge = (abs(az) / 62) ** 2
+            longer = (k + layer) % 2 == 0
+            el_end = (1 if longer else 9) + 4 * edge + rnd.uniform(-1.5, 1.5)
+            if layer == 1:
+                el_end += 3
+            toward = -math.copysign(1, az) * (4 if abs(az) > 8 else 0)   # 毛先は少し中央へ
+            pts = path(az * 0.55, 68, az * 1.02 + toward, el_end, r0, r0 + 0.022,
+                       bulge=0.014, flick=-0.008)
+            lock("Bang%d" % i, pts, wid * rnd.uniform(0.9, 1.1), 0.036, hm, head,
+                 taper=0.72, tip=0.0, grooves=3 if wid > 0.14 else 2, bend=0.18)
             i += 1
-    # 後ろ髪：あごの高さのボブ。毛先は内へ巻く
+    # 触角のような細い毛：前髪の上から目の横へS字に流す
+    if HAIR_FLYAWAY:
+        for side in (-1, 1):
+            pts = path(side * 22, 62, side * 58, -6, 0.39, 0.40, bulge=0.03, swing=side * 6)
+            lock("Fly%d" % i, pts, 0.035, 0.016, hm, head, taper=0.35, grooves=0, bend=0.1)
+            i += 1
+    # 横の髪：耳の前をあごの高さまで。毛先は内へ巻いて尖る
+    for side in (-1, 1):
+        for az0, az1, el1, w, sw in [(68, 62, -46, 0.10, 3), (78, 74, -56, 0.12, -2),
+                                      (90, 88, -50, 0.13, 3), (102, 102, -54, 0.15, -3)]:
+            pts = path(side * az0 * 0.85, 45, side * az1, el1, 0.36, 0.38, bulge=0.085,
+                       flick=-0.025, swing=side * sw, flick_az=-side * 6)
+            lock("Side%d" % i, pts, w, 0.042, hm, head, taper=0.65, tip=0.0, grooves=2)
+            i += 1
+        if HAIR_FLYAWAY:   # 頬にかかる遊び毛
+            pts = path(side * 50, 30, side * 60, -40, 0.37, 0.37, bulge=0.06, swing=side * 9,
+                       flick_az=-side * 10)
+            lock("FlySide%d" % i, pts, 0.04, 0.018, hm, head, taper=0.3, grooves=0, bend=0.1)
+            i += 1
+    # 後ろ髪：あごの高さのボブ。内側の層と外側の層、毛先は尖らせて内へ巻く
+    for layer, (n_k, r0, wid, el_lo) in enumerate(((10, 0.35, 0.22, -50), (15, 0.365, 0.17, -56))):
+        for k in range(n_k):
+            az = 105 + k * 150 / (n_k - 1)
+            root = 180 + (az - 180) * 0.88
+            el1 = el_lo + (4 if k % 2 else -2) + rnd.uniform(-2, 2)
+            pts = path(root, 58, az, el1, r0, r0 + 0.02, bulge=0.075, flick=-0.03,
+                       swing=rnd.uniform(-3, 3), flick_az=(az - 180) * 0.08)
+            lock("Back%d" % i, pts, wid * rnd.uniform(0.9, 1.1), 0.06 if layer == 0 else 0.048,
+                 hm, head, taper=0.55, tip=0.0, grooves=3 if layer == 0 else 2)
+            i += 1
+    # 頭頂のつむじから広がる毛：上から見た毛流れを作る
     for k in range(12):
-        az = 105 + k * 150 / 11            # 右うしろ → 真うしろ(180) → 左うしろ。180をまたいでも連続させる
-        root = 180 + (az - 180) * 0.88
-        pts = path(root, 55, az, -56, 0.36, 0.39, bulge=0.1, flick=-0.02)
-        lock("Back%d" % i, pts, 0.21, 0.07, hm, head, curl=0.3, taper=0.72, tip=0.25)
+        az = 100 + k * 160 / 11
+        pts = path(180, 82, az, 50, 0.365, 0.38, n=12, bulge=0.012)
+        lock("Crown%d" % i, pts, 0.15, 0.03, hm, head, taper=0.7, tip=0.3, grooves=2)
         i += 1
     # お団子：球に、らせんの毛束を巻く
     for side in (-1, 1):
@@ -749,15 +808,15 @@ def build_hair(mats, head):
         outv = (c - HAIR_C).normalized()
         e1 = outv.cross(Vector((0, 1, 0))).normalized()
         e2 = outv.cross(e1).normalized()
-        for j in range(2):
+        for j in range(3):
             pts = []
             for q in range(24):
                 t = q / 23
-                a = math.tau * (1.3 * t) + j * math.pi
-                rr = 0.12 * (0.95 - 0.6 * t)
-                h = 0.02 + 0.07 * t
+                a = math.tau * (1.2 * t) + j * math.tau / 3
+                rr = 0.12 * (0.98 - 0.6 * t)
+                h = 0.015 + 0.075 * t
                 pts.append(c + (e1 * math.cos(a) + e2 * math.sin(a)) * rr + outv * h)
-            lock("BunSwirl%d" % i, pts, 0.07, 0.035, hm, head, taper=0.6, curl=0.1)
+            lock("BunSwirl%d" % i, pts, 0.075, 0.032, hm, head, taper=0.6, grooves=2, bend=0.3)
             i += 1
         # 団子の付け根
         pts = [sph(side * 30, 45, 0.36), sph(side * 36, 52, 0.40), c - outv * 0.03]

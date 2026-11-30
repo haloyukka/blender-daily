@@ -45,6 +45,9 @@ blender --background --python luna_base_model.py -- --turnaround turnaround.png
 | `GLOW` / `EYE_GLOW` | 発光ライン / 瞳の発光の強さ | 2.0 / 0.6 |
 | `EYE_SIZE` | 目の大きさ（倍率） | 1.0 |
 | `FACE_PINCH` | あごの絞り（小さいほど丸顔） | 0.2 |
+| `HAIR_GROOVE` | 毛束の溝の深さ（0で溝なし） | 0.35 |
+| `HAIR_AO` | 毛束のすき間の暗さ | 0.15 |
+| `HAIR_FLYAWAY` | 遊び毛を付ける | True |
 | `HEAD_S` | 頭の大きさ（頭身が変わる） | 0.345 |
 | `SHOW_BACKPACK` | リュックを背負わせる（仮の形） | False |
 | `EXPOSURE` | 明るさ | -0.3 |
@@ -59,3 +62,4 @@ blender --background --python luna_base_model.py -- --turnaround turnaround.png
 - 三面図の後ろからのカメラはホリゾントの壁にさえぎられるので、三面図のときだけホリゾントを隠している
 - Tシャツの猫のグラフィックは仮の抽象的な形。リュックとアンテナも仮置き（`SHOW_BACKPACK`）
 - 顔が大人っぽく見えたので、あごの絞りを弱めて頬をふくらませ、目を大きく・縦長・低めにした。二重線と下まつげは省くと、フィギュアらしいすっきりした顔になる
+- 髪は太い筒だとヘルメットに見える。薄い三日月形の断面に V 溝を入れたリボン状の毛束を、前髪2層・後ろ髪2層に重ね、毛先を尖らせるとフィギュアらしくなる。尖らせ始める位置（taper）が早いとトゲトゲになるので、毛先の3割くらいで絞る
