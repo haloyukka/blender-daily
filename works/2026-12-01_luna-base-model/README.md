@@ -43,7 +43,8 @@ blender --background --python luna_base_model.py -- --turnaround turnaround.png
 | `SKIN_COLOR` | 肌の色 | #F6C9B4 |
 | `HAIR_ROOT` / `HAIR_TIP` | 髪の根元 / 毛先の色 | #2A5F66 / #5E9C9E |
 | `GLOW` / `EYE_GLOW` | 発光ライン / 瞳の発光の強さ | 2.0 / 0.6 |
-| `EYE_SIZE` | 目の大きさ（倍率） | 0.95 |
+| `EYE_SIZE` | 目の大きさ（倍率） | 1.0 |
+| `FACE_PINCH` | あごの絞り（小さいほど丸顔） | 0.2 |
 | `HEAD_S` | 頭の大きさ（頭身が変わる） | 0.345 |
 | `SHOW_BACKPACK` | リュックを背負わせる（仮の形） | False |
 | `EXPOSURE` | 明るさ | -0.3 |
@@ -57,3 +58,4 @@ blender --background --python luna_base_model.py -- --turnaround turnaround.png
 - 袖のパイプのフレームを「接線が上向きに近づいたら基準ベクトルを切り替える」方式で作ったら、肩でリングが90°ねじれて切れ込みができた。平行移動フレーム（前の点の向きを回転させて引き継ぐ）にしたら直った
 - 三面図の後ろからのカメラはホリゾントの壁にさえぎられるので、三面図のときだけホリゾントを隠している
 - Tシャツの猫のグラフィックは仮の抽象的な形。リュックとアンテナも仮置き（`SHOW_BACKPACK`）
+- 顔が大人っぽく見えたので、あごの絞りを弱めて頬をふくらませ、目を大きく・縦長・低めにした。二重線と下まつげは省くと、フィギュアらしいすっきりした顔になる
