@@ -30,7 +30,8 @@ STEEL_ROUGH = 0.14                      # スライドの粗さ（ヘアライ�
 FRAME_ROUGH = 0.22                      # フレームの粗さ（つや消し）
 BRUSH_STRENGTH = 0.15                   # ヘアラインの凹凸の強さ
 BLUED_COLOR = (0.035, 0.035, 0.04, 1.0) # 黒染め部品の色
-GRIP_COLOR = (0.018, 0.018, 0.02, 1.0)  # グリップ（樹脂）の色
+GRIP_COLOR = (0.03, 0.03, 0.032, 1.0)  # グリップ（樹脂）の色
+GRIP_ROUGH = 0.42                       # グリップのつや（小さいほど光る）
 CHECKER_SCALE = 40.0                    # グリップのチェッカリングの細かさ
 GUN_ANGLE = 28.0                        # 床の上での向き（度、銃口が右上へ）
 FLOOR_COLOR = (0.010, 0.010, 0.011, 1)   # 床・背景の色
@@ -42,7 +43,8 @@ TURNTABLE = False                       # True で120フレームの回転アニ
 # 寸法（1ユニット = 10cm。全長およそ27cm）
 SLIDE_HALF = 0.165    # スライドの半分の厚み
 FRAME_HALF = 0.150    # フレームの半分の厚み
-GRIP_HALF = 0.190     # グリップの半分の厚み
+GRIP_HALF = 0.240     # グリップの半分の厚み（ふくらみの頂上）
+GRIP_WALL = 0.165     # グリップの縁の半分の厚み
 
 
 # ---------------------------------------------------------------
@@ -261,8 +263,8 @@ def grip_material():
     nt = m.node_tree
     bsdf = nt.nodes.get("Principled BSDF")
     bsdf.inputs["Base Color"].default_value = GRIP_COLOR
-    bsdf.inputs["Roughness"].default_value = 0.55
-    set_input(bsdf, ["Specular IOR Level", "Specular"], 0.4)
+    bsdf.inputs["Roughness"].default_value = GRIP_ROUGH
+    set_input(bsdf, ["Specular IOR Level", "Specular"], 0.5)
     tc = nt.nodes.new("ShaderNodeTexCoord")
     waves = []
     for ang in (45, -45):
@@ -281,7 +283,7 @@ def grip_material():
     nt.links.new(waves[0].outputs["Fac"], mul.inputs[0])
     nt.links.new(waves[1].outputs["Fac"], mul.inputs[1])
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.6
+    bump.inputs["Strength"].default_value = 0.9
     bump.inputs["Distance"].default_value = 0.01
     nt.links.new(mul.outputs[0], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -385,11 +387,49 @@ def build_frame(gun, mat):
     return frame
 
 
+def pillow_bm(pts, wall, crown, rings=18):
+    """クッションのようにふくらんだ板。
+    輪郭を中心へ縮めた輪を重ね、高さは円弧＋放物線（縁は丸く、中央までなだらか）にする"""
+    n = len(pts)
+    cx = sum(p[0] for p in pts) / n
+    cz = sum(p[1] for p in pts) / n
+    prof = []
+    for i in range(rings + 1):
+        u = 0.97 * (i / rings) ** 1.6          # 縁ほど輪を細かく
+        circ = math.sqrt(max(0.0, 2 * u - u * u))   # 縁を丸める
+        para = 1.0 - (1.0 - u) ** 2                   # 中央までなだらかに盛り上げる
+        prof.append((1.0 - u, wall + crown * (0.35 * circ + 0.65 * para)))
+    seq = [(k, -y) for k, y in reversed(prof)] + prof
+    bm = bmesh.new()
+    loops = [[bm.verts.new((cx + (x - cx) * k, y, cz + (z - cz) * k)) for x, z in pts]
+             for k, y in seq]
+    for loop, y in ((loops[0], seq[0][1]), (loops[-1], seq[-1][1])):
+        c = bm.verts.new((cx, y, cz))
+        for i in range(n):
+            bm.faces.new((loop[i], loop[(i + 1) % n], c))
+    for a, b in zip(loops, loops[1:]):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    return bm
+
+
 def build_grip(gun, mat):
-    pts = [(0.55, 0.36), (0.20, 0.55), (-0.04, 0.50), (-0.08, 0.40),
-           (-0.33, -0.30), (0.33, -0.30)]
-    bm = profile_bm(pts, -GRIP_HALF, GRIP_HALF)
-    return make_obj("Grip", bm, mat, gun, bevel=0.09, segments=6)
+    # 輪郭を細かく分割（角は丸める）して、ふくらみが滑らかに出るようにする
+    corners = [(0.55, 0.36), (0.20, 0.55), (-0.04, 0.50), (-0.08, 0.40),
+               (-0.33, -0.30), (0.33, -0.30)]
+    pts = []
+    for i, c in enumerate(corners):
+        p0, p1, p2 = Vector(corners[i - 1]), Vector(c), Vector(corners[(i + 1) % len(corners)])
+        a = p1 + (p0 - p1).normalized() * 0.05
+        b = p1 + (p2 - p1).normalized() * 0.05
+        for k in range(4):  # 角を2次ベジェで丸める
+            t = k / 3
+            q = a * (1 - t) ** 2 + p1 * 2 * t * (1 - t) + b * t * t
+            pts.append((q.x, q.y))
+    bm = pillow_bm(pts, GRIP_WALL, GRIP_HALF - GRIP_WALL)
+    return make_obj("Grip", bm, mat, gun, bevel=0)  # 曲面なのでベベル（法線の固定）はかけない
 
 
 def build_small_parts(gun, mat_dark, mat_frame):
