@@ -47,7 +47,9 @@ MACARON_COLORS = [                         # 手・髪飾り・台座のマカ�
 HEAD_TILT = -9.0     # 顔の上下（マイナスで見上げる）
 HEAD_ROLL = 6.0      # 首のかしげ
 HEAD_TURN = 0.0      # 顔の左右
-EYE_SIZE = 1.12      # 目の大きさ（倍率）
+EYE_SIZE = 1.2       # 目の大きさ（倍率）
+EYE_DEPTH = 0.024    # 目のくぼみの深さ
+LASH_RAISE = 0.014   # 上まつげの縁の盛り上がり
 VOXEL = 0.0055       # Remeshの細かさ（小さいほど精細・重い）
 RESOLUTION = (1080, 1350)                  # SNS向け 4:5
 SAMPLES = 128
@@ -59,6 +61,7 @@ HELD = (0.0, -0.345, 0.43)     # 手に持つマカロンの中心
 TEX_SIZE = 1024                # 顔の印刷テクスチャ
 FACE_SPAN = 0.25               # 顔テクスチャが覆う範囲（±m）
 FACE_ZC = -0.06                # 顔テクスチャの中心の高さ
+EYE_X, EYE_Z = 0.122, -0.045   # 目の中心（頭のローカル）
 
 
 # ---------------------------------------------------------------
@@ -146,6 +149,20 @@ def math_node(nt, op, a, b=None):
         else:
             nt.links.new(v, n.inputs[i])
     return n.outputs[0]
+
+
+def eye_curves(lx, s, clip):
+    """目の形（上の縁・下の縁・上まつげの太さ）。lx は目の中心からの距離で外側が +。
+    テクスチャ（numpy）と顔の彫り（float）で同じ形を使う"""
+    k = lx / (0.075 * s)
+    top = EYE_Z + 0.058 * s - 0.018 * s * k * k
+    bot = EYE_Z - 0.058 * s + 0.010 * s * k * k
+    w = 0.0045 * s + 0.006 * s * clip((lx + 0.07 * s) / (0.15 * s), 0, 1) ** 1.5
+    return top, bot, w
+
+
+def clampf(v, a, b):
+    return min(max(v, a), b)
 
 
 def smoothstep(e0, e1, x):
@@ -312,6 +329,11 @@ def face_material(img):
     sock = get_input(b, ["Subsurface Weight", "Subsurface"])
     if sock:
         nt.links.new(s, sock)
+    # 印刷の上にクリア塗装（目にツヤの映り込みを出す）
+    sock = get_input(b, ["Coat Weight", "Clearcoat"])
+    if sock:
+        nt.links.new(tex.outputs["Alpha"], sock)
+        set_input(b, ["Coat Roughness", "Clearcoat Roughness"], 0.05)
     return m
 
 
@@ -369,11 +391,10 @@ def make_face_image():
 
     s = EYE_SIZE
     for side in (-1, 1):
-        ex, ez = side * 0.112, -0.042
+        ex, ez = side * EYE_X, EYE_Z
         lx = (X - ex) * side           # 目の外側が +
         # 白目：上が平ら気味のアーモンド
-        top = ez + 0.058 * s - 0.018 * s * (lx / (0.075 * s)) ** 2
-        bot = ez - 0.058 * s + 0.010 * s * (lx / (0.075 * s)) ** 2
+        top, bot, w = eye_curves(lx, s, np.clip)
         inside = np.clip((0.074 * s - np.abs(lx - 0.004)) / px, 0, 1)
         sclera = inside * np.clip((top - Z) / px, 0, 1) * np.clip((Z - bot) / px, 0, 1)
         paint(sclera, (0.99, 0.98, 1.0))
@@ -397,7 +418,6 @@ def make_face_image():
         paint(ell(icx - side * 0.018 * s, icz + 0.026 * s, 0.014 * s, 0.017 * s) * sclera, (1, 1, 1))
         paint(ell(icx + side * 0.016 * s, icz - 0.022 * s, 0.007 * s, 0.008 * s) * sclera, (1, 1, 1))
         # 上まつげ：外側ほど太く、目尻でぴょんと跳ねる
-        w = 0.0045 * s + 0.006 * s * np.clip((lx + 0.07 * s) / (0.15 * s), 0, 1) ** 1.5
         lash_in = np.clip((0.082 * s - np.abs(lx - 0.006)) / px, 0, 1)
         lash = band(Z - (top + w * 0.6), w) * lash_in
         paint(lash, (0.20, 0.07, 0.20))
@@ -419,7 +439,7 @@ def make_face_image():
             * np.clip((0.055 - np.abs(lx - 0.01)) / (0.02), 0, 1)
         paint(brow, (0.78, 0.42, 0.52), 0.8)
         # 頬の赤み＋斜線
-        bx, bz = side * 0.13, -0.115
+        bx, bz = side * 0.15, -0.14
         blush = np.exp(-(((X - bx) / 0.045) ** 2) - (((Z - bz) / 0.022) ** 2))
         paint(blush, (1.0, 0.55, 0.62), 0.55)
         for k in range(3):
@@ -456,7 +476,7 @@ def build_head(mats, head):
         ("ell", (-0.095, -0.115, -0.085), (0.1, 0.1, 0.085)),
         ("cap", (0, 0.03, -0.12), (0, 0.04, -0.36), 0.068, 0.072),  # 首
     ]
-    ob = blob("Head", prims, mats["face"], head, voxel=0.0045, smooth=24, factor=0.9)
+    ob = blob("Head", prims, mats["face"], head, voxel=0.003, smooth=30, factor=0.9)
     me = ob.data
     for v in me.vertices:
         # あごのライン：下へ行くほど幅を絞って、とがったあご先にする
@@ -469,9 +489,22 @@ def build_head(mats, head):
             continue
         front = smoothstep(0.02, -0.15, y)
         dy = 0.0
-        for side in (-1, 1):   # 目元：少しくぼませて平らに
-            ex, ez = side * 0.112, -0.042
-            dy += 0.013 * math.exp(-((x - ex) / 0.07) ** 2 - ((z - ez) / 0.07) ** 2)
+        s = EYE_SIZE
+        for side in (-1, 1):
+            lx = (x - side * EYE_X) * side
+            top, bot, w = eye_curves(lx, s, clampf)
+            # 目の面を一段奥へ（白目の形どおりにくぼませる）
+            inside = min(0.074 * s - abs(lx - 0.004), top - z, z - bot)
+            dy += EYE_DEPTH * smoothstep(-0.005, 0.009, inside)
+            # 目のまわりのゆるいすり鉢（くぼみの壁をなじませる）
+            dy += 0.006 * math.exp(-(lx / 0.09) ** 2 - ((z - EYE_Z) / 0.085) ** 2)
+            # 上まつげの縁：印刷のまつげに合わせて盛り上げ、目に影を落とす
+            lin = smoothstep(0.0, 0.012, 0.082 * s - abs(lx - 0.006))
+            dl = abs(z - (top + w * 0.6))
+            dy -= LASH_RAISE * lin * (1 - smoothstep(w * 0.7, w * 1.1 + 0.006, dl))
+            # 下まぶた：目尻側に細い縁
+            lo = smoothstep(0.0, 0.03 * s, lx) * smoothstep(0.0, 0.01, 0.072 * s - lx)
+            dy -= 0.004 * lo * (1 - smoothstep(0.002, 0.007, abs(z - (bot - 0.003))))
             # 下まぶた〜頬の盛り上がり
             dy -= 0.006 * math.exp(-((x - side * 0.12) / 0.06) ** 2 - ((z + 0.12) / 0.04) ** 2)
         # 鼻：小さくとがらせる（下側をシャープに）
