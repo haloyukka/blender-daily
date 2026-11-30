@@ -26,8 +26,10 @@ from mathutils import Vector
 # ---------------------------------------------------------------
 STEEL_COLOR = (0.58, 0.58, 0.59, 1.0)   # スライド（ステンレス）の色
 FRAME_COLOR = (0.50, 0.50, 0.51, 1.0)   # フレームの色（少し暗め）
-STEEL_ROUGH = 0.14                      # スライドの粗さ（ヘアライン）
-FRAME_ROUGH = 0.22                      # フレームの粗さ（つや消し）
+FLAT_ROUGH = 0.12                       # 平らな側面（ヘアライン磨き）の粗さ
+ROUND_ROUGH = 0.30                      # 丸い面・上面（ビーズブラスト）の粗さ
+CAVITY = 0.6                            # 溝の奥の汚れの濃さ
+SCRATCH = 0.6                           # 擦り傷の量
 BRUSH_STRENGTH = 0.15                   # ヘアラインの凹凸の強さ
 BLUED_COLOR = (0.035, 0.035, 0.04, 1.0) # 黒染め部品の色
 GRIP_COLOR = (0.03, 0.03, 0.032, 1.0)  # グリップ（樹脂）の色
@@ -185,54 +187,138 @@ def finish_modifiers(ob):
 # ---------------------------------------------------------------
 # マテリアル
 # ---------------------------------------------------------------
-def steel_material(name, color, rough, brushed):
-    """ステンレス。brushed=True でX方向のヘアライン、False でビーズブラスト風"""
+def steel_material(name, color, front_strap=False):
+    """ステンレス。実物の定番仕上げにならい、
+    平らな側面（法線がほぼ±Y）＝ヘアライン磨き、丸い面・上面＝ビーズブラストのつや消しに塗り分ける。
+    溝の奥は汚れで暗く、表面にはうっすら擦り傷。front_strap=True でグリップ前面にチェッカリング"""
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = color
+    N, L = nt.nodes, nt.links
+    bsdf = N.get("Principled BSDF")
     bsdf.inputs["Metallic"].default_value = 1.0
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    mp = nt.nodes.new("ShaderNodeMapping")
-    nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
-    if brushed:
-        # X方向に引き伸ばしたノイズ＝ヘアライン
-        mp.inputs["Scale"].default_value = (1.0, 250.0, 250.0)
-    else:
-        mp.inputs["Scale"].default_value = (120.0, 120.0, 120.0)
-    fine = nt.nodes.new("ShaderNodeTexNoise")
-    fine.inputs["Scale"].default_value = 1.0
-    set_input(fine, ["Detail"], 4.0)
-    nt.links.new(mp.outputs["Vector"], fine.inputs["Vector"])
-    # 大きなムラ（指紋・拭きムラ）
-    big = nt.nodes.new("ShaderNodeTexNoise")
-    big.inputs["Scale"].default_value = 1.6
-    set_input(big, ["Detail"], 3.0)
-    nt.links.new(tc.outputs["Object"], big.inputs["Vector"])
-    mr = nt.nodes.new("ShaderNodeMapRange")
-    mr.inputs["From Min"].default_value = 0.35
-    mr.inputs["From Max"].default_value = 0.7
-    mr.inputs["To Min"].default_value = rough * 0.8
-    mr.inputs["To Max"].default_value = rough * 1.35
-    nt.links.new(big.outputs["Fac"], mr.inputs["Value"])
-    mr2 = nt.nodes.new("ShaderNodeMapRange")
-    mr2.inputs["To Min"].default_value = -0.06
-    mr2.inputs["To Max"].default_value = 0.06
-    nt.links.new(fine.outputs["Fac"], mr2.inputs["Value"])
-    add = nt.nodes.new("ShaderNodeMath")
-    add.operation = "ADD"
-    add.use_clamp = True
-    nt.links.new(mr.outputs["Result"], add.inputs[0])
-    nt.links.new(mr2.outputs["Result"], add.inputs[1])
-    nt.links.new(add.outputs[0], bsdf.inputs["Roughness"])
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = BRUSH_STRENGTH if brushed else 0.08
-    bump.inputs["Distance"].default_value = 0.002
-    nt.links.new(fine.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    if brushed:
-        set_input(bsdf, ["Anisotropic"], 0.3)
+    tc = N.new("ShaderNodeTexCoord")
+
+    def node(kind, **inputs):
+        nd = N.new(kind)
+        for k, v in inputs.items():
+            nd.inputs[k].default_value = v
+        return nd
+
+    def math_node(op, a=None, b=None, clamp=False):
+        nd = N.new("ShaderNodeMath")
+        nd.operation = op
+        nd.use_clamp = clamp
+        for i, v in enumerate((a, b)):
+            if v is None:
+                continue
+            if isinstance(v, (int, float)):
+                nd.inputs[i].default_value = v
+            else:
+                L.new(v, nd.inputs[i])
+        return nd.outputs[0]
+
+    def map_range(src, f0, f1, t0, t1):
+        nd = node("ShaderNodeMapRange")
+        nd.inputs["From Min"].default_value = f0
+        nd.inputs["From Max"].default_value = f1
+        nd.inputs["To Min"].default_value = t0
+        nd.inputs["To Max"].default_value = t1
+        L.new(src, nd.inputs["Value"])
+        return nd.outputs["Result"]
+
+    # --- 平らな側面のマスク（オブジェクト空間の法線のY成分）
+    sep_n = N.new("ShaderNodeSeparateXYZ")
+    L.new(tc.outputs["Normal"], sep_n.inputs[0])
+    flat = map_range(math_node("ABSOLUTE", sep_n.outputs["Y"]), 0.90, 0.98, 0.0, 1.0)
+
+    # --- ヘアライン（X方向に引き伸ばしたノイズ）とビーズブラスト（細かい粒）
+    mp_b = N.new("ShaderNodeMapping")
+    mp_b.inputs["Scale"].default_value = (1.0, 250.0, 250.0)
+    L.new(tc.outputs["Object"], mp_b.inputs["Vector"])
+    brush = node("ShaderNodeTexNoise", Scale=1.0)
+    set_input(brush, ["Detail"], 4.0)
+    L.new(mp_b.outputs["Vector"], brush.inputs["Vector"])
+    blast = node("ShaderNodeTexNoise", Scale=300.0)
+    set_input(blast, ["Detail"], 2.0)
+    L.new(tc.outputs["Object"], blast.inputs["Vector"])
+
+    # --- 擦り傷（ボロノイの境界線を細く拾い、別のノイズで間引く）
+    vor = N.new("ShaderNodeTexVoronoi")
+    vor.feature = "DISTANCE_TO_EDGE"
+    vor.inputs["Scale"].default_value = 9.0
+    L.new(tc.outputs["Object"], vor.inputs["Vector"])
+    lines = map_range(vor.outputs["Distance"], 0.0, 0.012, 1.0, 0.0)
+    sparse = node("ShaderNodeTexNoise", Scale=2.5)
+    L.new(tc.outputs["Object"], sparse.inputs["Vector"])
+    scratch = math_node("MULTIPLY", lines,
+                        map_range(sparse.outputs["Fac"], 0.55, 0.65, 0.0, SCRATCH), clamp=True)
+
+    # --- 溝の奥の汚れ（近距離のAO）
+    ao = N.new("ShaderNodeAmbientOcclusion")
+    ao.only_local = True
+    ao.samples = 8
+    ao.inputs["Distance"].default_value = 0.04
+    grime = map_range(ao.outputs["AO"], 0.3, 0.9, CAVITY, 0.0)
+
+    # --- 粗さ：ブラスト面 / 磨き面 を混ぜ、傷と汚れで少し上げる
+    r_round = map_range(blast.outputs["Fac"], 0.3, 0.7, ROUND_ROUGH * 0.85, ROUND_ROUGH * 1.15)
+    r_flat = map_range(brush.outputs["Fac"], 0.3, 0.7, FLAT_ROUGH * 0.7, FLAT_ROUGH * 1.3)
+    mix_r = N.new("ShaderNodeMix")
+    mix_r.data_type = "FLOAT"
+    L.new(flat, mix_r.inputs[0])
+    L.new(r_round, mix_r.inputs[2])
+    L.new(r_flat, mix_r.inputs[3])
+    rough = math_node("ADD", mix_r.outputs[0], math_node("MULTIPLY", scratch, 0.18))
+    rough = math_node("ADD", rough, math_node("MULTIPLY", grime, 0.4), clamp=True)
+    L.new(rough, bsdf.inputs["Roughness"])
+
+    # --- 色：汚れで暗く、ブラスト面はわずかに暗め
+    mix_c = N.new("ShaderNodeMix")
+    mix_c.data_type = "RGBA"
+    L.new(math_node("ADD", grime, math_node("MULTIPLY", math_node("SUBTRACT", 1.0, flat), 0.12)),
+          mix_c.inputs[0])
+    mix_c.inputs[6].default_value = color
+    mix_c.inputs[7].default_value = (0.08, 0.075, 0.07, 1.0)
+    L.new(mix_c.outputs[2], bsdf.inputs["Base Color"])
+
+    # --- 凹凸：面の仕上げ → （必要なら）前面チェッカリング
+    h_mix = N.new("ShaderNodeMix")
+    h_mix.data_type = "FLOAT"
+    L.new(flat, h_mix.inputs[0])
+    L.new(blast.outputs["Fac"], h_mix.inputs[2])
+    L.new(brush.outputs["Fac"], h_mix.inputs[3])
+    bump = node("ShaderNodeBump", Strength=BRUSH_STRENGTH, Distance=0.002)
+    L.new(math_node("SUBTRACT", h_mix.outputs[0], math_node("MULTIPLY", scratch, 0.5)),
+          bump.inputs["Height"])
+    normal_out = bump.outputs["Normal"]
+    if front_strap:
+        # 前面・背面（法線がXZ平面内）かつグリップの高さ（Z<0.3）だけに菱形の刻み
+        sep_p = N.new("ShaderNodeSeparateXYZ")
+        L.new(tc.outputs["Object"], sep_p.inputs[0])
+        low = map_range(sep_p.outputs["Z"], 0.32, 0.25, 0.0, 1.0)
+        side = map_range(math_node("ABSOLUTE", sep_n.outputs["Y"]), 0.5, 0.2, 0.0, 1.0)
+        waves = []
+        for ang in (45, -45):
+            mp = N.new("ShaderNodeMapping")
+            mp.inputs["Rotation"].default_value = (math.radians(ang), 0, math.radians(90))
+            L.new(tc.outputs["Object"], mp.inputs["Vector"])
+            wv = N.new("ShaderNodeTexWave")
+            wv.wave_profile = "TRI"
+            wv.inputs["Scale"].default_value = CHECKER_SCALE
+            set_input(wv, ["Distortion"], 0.0)
+            set_input(wv, ["Detail"], 0.0)
+            L.new(mp.outputs["Vector"], wv.inputs["Vector"])
+            waves.append(wv.outputs["Fac"])
+        diamond = math_node("MINIMUM", waves[0], waves[1])
+        mask = math_node("MULTIPLY", low, side)
+        bump2 = node("ShaderNodeBump", Distance=0.01)
+        L.new(mask, bump2.inputs["Strength"])
+        L.new(diamond, bump2.inputs["Height"])
+        L.new(normal_out, bump2.inputs["Normal"])
+        normal_out = bump2.outputs["Normal"]
+    L.new(normal_out, bsdf.inputs["Normal"])
+    set_input(bsdf, ["Anisotropic"], 0.0)
     return m
 
 
@@ -339,8 +425,17 @@ def build_slide(gun, mat):
     # 側面の長いフラット溝（スライド前半の装飾ライン）
     gb = bmesh.new()
     for s in (-1, 1):
-        box_bm(gb, 0.75, 2.25, s * (SLIDE_HALF - 0.012), s * (SLIDE_HALF + 0.05), 1.20, 1.235)
+        box_bm(gb, 0.75, 1.85, s * (SLIDE_HALF - 0.012), s * (SLIDE_HALF + 0.05), 1.20, 1.235)
     add_boolean(slide, make_cutter("GrooveCut", gb, gun))
+
+    # 前側のセレーション（後ろより短く少なめ）
+    fb = bmesh.new()
+    for i in range(6):
+        x = 1.97 + i * 0.048
+        for s in (-1, 1):
+            box_bm(fb, x, x + 0.022, s * (SLIDE_HALF - 0.018), s * (SLIDE_HALF + 0.05),
+                   SLIDE_BOTTOM + 0.07, SLIDE_TOP - 0.06)
+    add_boolean(slide, make_cutter("FrontSerrationCut", fb, gun))
 
     # 銃口の穴（スライド前面のバレル用）
     hb = bmesh.new()
@@ -368,7 +463,7 @@ def build_frame(gun, mat):
     pts += [(-0.22, 0.66), (-0.36, 0.72), (-0.48, 0.75), (-0.52, 0.80),
             (-0.44, 0.86), (-0.22, 0.90), (-0.10, 0.93)]    # ビーバーテイル
     bm = profile_bm(pts, -FRAME_HALF, FRAME_HALF)
-    frame = make_obj("Frame", bm, mat, gun, bevel=0.022, segments=4)
+    frame = make_obj("Frame", bm, mat, gun, bevel=0.04, segments=5)  # フレームの角は大きく丸める
 
     # ダストカバー下のレール（溝つき）
     rb = profile_bm([(1.72, 0.76), (2.28, 0.76), (2.28, 0.70), (2.24, 0.665),
@@ -479,8 +574,8 @@ def build_small_parts(gun, mat_dark, mat_frame):
 
 def build_pistol():
     gun = link_obj(bpy.data.objects.new("Pistol", None))
-    slide_m = steel_material("SlideSteel", STEEL_COLOR, STEEL_ROUGH, True)
-    frame_m = steel_material("FrameSteel", FRAME_COLOR, FRAME_ROUGH, False)
+    slide_m = steel_material("SlideSteel", STEEL_COLOR)
+    frame_m = steel_material("FrameSteel", FRAME_COLOR, front_strap=True)
     dark_m = blued_material()
     grip_m = grip_material()
     build_slide(gun, slide_m)
