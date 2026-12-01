@@ -32,6 +32,9 @@ PANEL_COLOR = (0.012, 0.025, 0.075, 1)  # 外装パネル（紺）
 GRIP_COLOR = (0.012, 0.014, 0.022, 1)   # ハンドル（ゴム）
 GLOW_COLOR = (0.05, 0.62, 1.0, 1.0)     # 発光色（シアン）
 GLOW_STRENGTH = 12.0                    # 発光の強さ
+CAVITY = 0.65                           # 溝の奥の汚れの濃さ
+BRUSH_STRENGTH = 0.08                   # ヘアラインの凹凸の強さ
+HEX_SCALE = 10.0                        # 外装の六角セルの細かさ
 BAR_LENGTH = 6.2                        # ガイドバーの長さ（後端の円の中心→先端の円の中心）
 BAR_RADIUS = 0.62                       # ガイドバー先端の半径（太さの半分）
 TOOTH_PITCH = 0.42                      # 刃の間隔
@@ -114,6 +117,44 @@ def add_box(bm, x0, x1, y0, y1, z0, z1):
     add_prism(bm, [(x0, z0), (x1, z0), (x1, z1), (x0, z1)], y0, y1)
 
 
+def add_ring(bm, outer, inner, y0, y1):
+    """外周 outer と内周 inner（同じ点数）の間を埋めた輪を Y方向に押し出す"""
+    n = len(outer)
+    o0 = [bm.verts.new((x, y0, z)) for x, z in outer]
+    i0 = [bm.verts.new((x, y0, z)) for x, z in inner]
+    o1 = [bm.verts.new((x, y1, z)) for x, z in outer]
+    i1 = [bm.verts.new((x, y1, z)) for x, z in inner]
+    fs = []
+    for i in range(n):
+        j = (i + 1) % n
+        fs += [bm.faces.new((o0[i], o0[j], i0[j], i0[i])),
+               bm.faces.new((o1[i], i1[i], i1[j], o1[j])),
+               bm.faces.new((o0[i], o1[i], o1[j], o0[j])),
+               bm.faces.new((i0[i], i0[j], i1[j], i1[i]))]
+    bmesh.ops.recalc_face_normals(bm, faces=fs)
+
+
+def add_cyl_axis(bm, p0, p1, r, n=24):
+    """任意の向きの円柱（p0→p1）"""
+    p0, p1 = Vector(p0), Vector(p1)
+    ax = (p1 - p0).normalized()
+    u = ax.orthogonal().normalized()
+    v = ax.cross(u)
+    ring = [(u * math.cos(t) + v * math.sin(t)) * r for t in [k / n * math.tau for k in range(n)]]
+    a = [bm.verts.new(p0 + d) for d in ring]
+    b = [bm.verts.new(p1 + d) for d in ring]
+    fs = [bm.faces.new(a), bm.faces.new(b[::-1])]
+    for i in range(n):
+        j = (i + 1) % n
+        fs.append(bm.faces.new((a[i], a[j], b[j], b[i])))
+    bmesh.ops.recalc_face_normals(bm, faces=fs)
+
+
+def add_bolt(bm, x, z, y_face, r=0.04, h=0.03):
+    """見せる面（-Y）に六角ボルト"""
+    add_prism(bm, arc(x, z, r, 30, 390, 6)[:-1], y_face - h, y_face + 0.005)
+
+
 def make_obj(name, bm, mat, parent, bevel=0.0, segments=2, smooth=True):
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
@@ -180,8 +221,35 @@ def principled(name, color, metallic, rough, coat=0.0):
     return m
 
 
+def cavity_and_bevel(nt, b, color, bump_height=None, bump_strength=0.0):
+    """溝の奥をAOで暗くし、角はBevelノードで丸めて光を拾わせる（Cycles）"""
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.only_local = True
+    ao.inputs["Distance"].default_value = 0.08
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.inputs["To Min"].default_value = 1.0 - CAVITY
+    mr.inputs["To Max"].default_value = 1.0
+    nt.links.new(ao.outputs["AO"], mr.inputs["Value"])
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs[0].default_value = 1.0
+    mix.inputs[6].default_value = color
+    nt.links.new(mr.outputs["Result"], mix.inputs[7])
+    nt.links.new(mix.outputs[2], b.inputs["Base Color"])
+    bev = nt.nodes.new("ShaderNodeBevel")
+    bev.inputs["Radius"].default_value = 0.008
+    bev.samples = 4
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = bump_strength
+    nt.links.new(bev.outputs["Normal"], bump.inputs["Normal"])
+    if bump_height is not None:
+        nt.links.new(bump_height, bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
+
+
 def steel_material(name, color, rough):
-    """ほんのりムラのある青みの金属"""
+    """ヘアライン（X方向）＋粗さのムラ＋溝の汚れ＋角のハイライト"""
     m = principled(name, color, 1.0, rough)
     nt = m.node_tree
     b = nt.nodes.get("Principled BSDF")
@@ -195,6 +263,49 @@ def steel_material(name, color, rough):
     nt.links.new(tc.outputs["Object"], noise.inputs["Vector"])
     nt.links.new(noise.outputs["Fac"], mr.inputs["Value"])
     nt.links.new(mr.outputs["Result"], b.inputs["Roughness"])
+    # ヘアライン：X方向に引き伸ばしたノイズ
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Scale"].default_value = (2.0, 120.0, 120.0)
+    hair = nt.nodes.new("ShaderNodeTexNoise")
+    hair.inputs["Scale"].default_value = 1.0
+    set_input(hair, ["Detail"], 2.0)
+    nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], hair.inputs["Vector"])
+    cavity_and_bevel(nt, b, color, hair.outputs["Fac"], BRUSH_STRENGTH)
+    return m
+
+
+def panel_material():
+    """紺の外装：六角セルの細い溝（テックスキン）をバンプで"""
+    m = principled("Panel", PANEL_COLOR, 0.0, 0.4, coat=0.3)
+    nt = m.node_tree
+    b = nt.nodes.get("Principled BSDF")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    vor = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor.feature = "DISTANCE_TO_EDGE"
+    vor.inputs["Scale"].default_value = HEX_SCALE
+    nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.inputs["From Min"].default_value = 0.0
+    mr.inputs["From Max"].default_value = 0.06
+    nt.links.new(vor.outputs["Distance"], mr.inputs["Value"])
+    cavity_and_bevel(nt, b, PANEL_COLOR, mr.outputs["Result"], 0.4)
+    return m
+
+
+def grip_material():
+    """ゴムのハンドル：細かい縞のバンプ"""
+    m = principled("Grip", GRIP_COLOR, 0.0, 0.6)
+    nt = m.node_tree
+    b = nt.nodes.get("Principled BSDF")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    wave = nt.nodes.new("ShaderNodeTexWave")
+    wave.inputs["Scale"].default_value = 18.0
+    nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.35
+    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
     return m
 
 
@@ -239,26 +350,48 @@ def track_point(s, x0, x1, r):
     return Vector((x0, 0)) + n * r, Vector((n.y, -n.x)), n
 
 
-def build_bar(root, m_steel, m_panel, m_glow):
+def build_bar(root, M):
     x0, x1, r = BAR_X0, BAR_X0 + BAR_LENGTH, BAR_RADIUS
+    yp = BAR_HALF + 0.03          # センタープレートの表面
+    yf = -yp                      # 見せる面（-Y）
+
     # ガイドバーの板
     bm = bmesh.new()
     add_prism(bm, stadium(x0, x1, r, 32), -BAR_HALF, BAR_HALF)
-    make_obj("GuideBar", bm, m_steel, root, bevel=0.012)
+    make_obj("GuideBar", bm, M["steel"], root, bevel=0.012)
+
+    # 縁のレール（チェーンの内側に一段高い輪、両面）
+    for side in (-1, 1):
+        bm = bmesh.new()
+        ys = sorted((side * BAR_HALF, side * (BAR_HALF + 0.022)))
+        add_ring(bm, stadium(x0, x1, r - 0.065, 32), stadium(x0, x1, r - 0.12, 32), *ys)
+        make_obj("BarRail", bm, M["steel"], root, bevel=0.006)
 
     # 一段高いセンタープレート（両面）
     for side in (-1, 1):
         bm = bmesh.new()
-        y0, y1 = side * BAR_HALF, side * (BAR_HALF + 0.03)
-        add_prism(bm, stadium(x0 + 0.9, x1 - 0.25, r - 0.17, 24), min(y0, y1), max(y0, y1))
-        make_obj("BarPlate", bm, m_steel, root, bevel=0.01)
+        ys = sorted((side * BAR_HALF, side * yp))
+        add_prism(bm, stadium(x0 + 0.9, x1 - 0.25, r - 0.17, 24), *ys)
+        make_obj("BarPlate", bm, M["steel"], root, bevel=0.01)
 
-    # 紺のストライプと光るスリット（見せる面 -Y）
-    yf = -(BAR_HALF + 0.03)
+    # プレートの継ぎ目（暗い溝）とその両端のボルト
+    bm = bmesh.new()
+    bolts = bmesh.new()
+    for xs in (x0 + 1.35, x0 + 3.85, x1 - 1.05):
+        add_box(bm, xs - 0.012, xs + 0.012, yf - 0.003, yf + 0.004, -(r - 0.24), r - 0.24)
+        for zs in (r - 0.29, -(r - 0.29)):
+            add_bolt(bolts, xs + 0.07, zs, yf, 0.035, 0.025)
+    # 外周に沿った細い溝
+    add_ring(bm, stadium(x0 + 0.9, x1 - 0.25, r - 0.215, 24),
+             stadium(x0 + 0.9, x1 - 0.25, r - 0.23, 24), yf - 0.003, yf + 0.004)
+    make_obj("BarSeams", bm, M["seam"], root)
+    make_obj("BarBolts", bolts, M["steel"], root, bevel=0.006)
+
+    # 紺のストライプと光るスリット
     bm = bmesh.new()
     add_prism(bm, [(x0 + 1.6, -0.16), (x1 - 1.6, -0.16), (x1 - 1.35, 0.06),
                    (x0 + 1.85, 0.06)], yf - 0.012, yf + 0.002)
-    make_obj("BarStripe", bm, m_panel, root, bevel=0.006)
+    make_obj("BarStripe", bm, M["panel"], root, bevel=0.006)
     bm = bmesh.new()
     for k in range(5):  # 斜めのスリット
         xs = x0 + 2.0 + k * 0.32
@@ -266,29 +399,72 @@ def build_bar(root, m_steel, m_panel, m_glow):
                   yf - 0.008, yf + 0.002)
     add_prism(bm, [(x1 - 2.6, -0.30), (x1 - 0.75, -0.30), (x1 - 0.75, -0.26),
                    (x1 - 2.6, -0.26)], yf - 0.008, yf + 0.002)
-    make_obj("BarGlow", bm, m_glow, root)
+    # ストライプの中の目盛り
+    for k in range(8):
+        xs = x0 + 2.6 + k * 0.28
+        add_box(bm, xs, xs + 0.05, yf - 0.016, yf - 0.008, -0.10, 0.0)
+    make_obj("BarGlow", bm, M["glow"], root)
 
-    # 先端のスプロケット（リング＋光る芯）
+    # メカのクランプ（上側）：台座＋ブロック＋小さなシリンダー＋インジケーター
     bm = bmesh.new()
-    ring_out = arc(x1, 0, 0.30, 0, 360, 40)[:-1]
-    add_prism(bm, ring_out, yf - 0.03, -yf + 0.03)
-    make_obj("TipHub", bm, m_steel, root, bevel=0.012)
+    xa, xb = x0 + 4.2, x0 + 5.35
+    add_box(bm, xa, xb, yf - 0.05, yf + 0.002, 0.13, 0.37)
+    add_box(bm, xa + 0.08, xa + 0.38, yf - 0.11, yf - 0.04, 0.17, 0.33)
+    add_box(bm, xb - 0.32, xb - 0.08, yf - 0.10, yf - 0.04, 0.17, 0.33)
+    add_cyl_axis(bm, (xa + 0.38, yf - 0.08, 0.25), (xb - 0.32, yf - 0.08, 0.25), 0.045, 20)
+    make_obj("ClampTop", bm, M["dark"], root, bevel=0.008)
+    bm = bmesh.new()
+    for xs in (xa + 0.45, xb - 0.42):          # 台座の上下の固定ボルト
+        for zs in (0.165, 0.335):
+            add_bolt(bm, xs + 0.07, zs, yf - 0.05, 0.022, 0.02)
+    add_cyl_axis(bm, (xa + 0.42, yf - 0.08, 0.25), (xa + 0.47, yf - 0.08, 0.25), 0.055, 20)
+    add_cyl_axis(bm, (xb - 0.41, yf - 0.08, 0.25), (xb - 0.36, yf - 0.08, 0.25), 0.055, 20)
+    make_obj("ClampTopParts", bm, M["steel"], root, bevel=0.005)
+    bm = bmesh.new()
+    add_box(bm, xa + 0.14, xa + 0.32, yf - 0.115, yf - 0.105, 0.20, 0.24)
+    make_obj("ClampTopLED", bm, M["glow"], root)
+
+    # 油圧ピストン（下側、バーの付け根から前へ）
+    bm = bmesh.new()
+    zp, yc = -0.32, yf - 0.07
+    add_box(bm, x0 + 1.15, x0 + 1.4, yf - 0.06, yf + 0.002, zp - 0.1, zp + 0.1)
+    add_box(bm, x0 + 3.15, x0 + 3.4, yf - 0.06, yf + 0.002, zp - 0.1, zp + 0.1)
+    add_cyl_axis(bm, (x0 + 1.4, yc, zp), (x0 + 2.45, yc, zp), 0.065, 24)
+    make_obj("PistonBody", bm, M["dark"], root, bevel=0.008)
+    bm = bmesh.new()
+    add_cyl_axis(bm, (x0 + 2.45, yc, zp), (x0 + 3.15, yc, zp), 0.035, 20)
+    for xs in (x0 + 1.55, x0 + 2.3):
+        add_cyl_axis(bm, (xs, yc, zp), (xs + 0.06, yc, zp), 0.075, 24)
+    add_bolt(bm, x0 + 1.275, zp, yf - 0.06, 0.04, 0.02)
+    add_bolt(bm, x0 + 3.275, zp, yf - 0.06, 0.04, 0.02)
+    make_obj("PistonRod", bm, M["chrome"], root, bevel=0.004)
+    bm = bmesh.new()
+    add_cyl_axis(bm, (x0 + 1.9, yc, zp), (x0 + 1.96, yc, zp), 0.07, 24)
+    make_obj("PistonGlow", bm, M["glow"], root)
+
+    # 先端のスプロケット（リング＋光る芯＋小穴）
+    bm = bmesh.new()
+    add_cyl(bm, x1, 0, 0.30, yf - 0.03, -yf + 0.03, 40)
+    make_obj("TipHub", bm, M["steel"], root, bevel=0.012)
     bm = bmesh.new()
     add_cyl(bm, x1, 0, 0.17, yf - 0.045, -yf + 0.045, 32)
-    make_obj("TipCore", bm, m_panel, root, bevel=0.01)
+    for k in range(6):
+        a = k / 6 * math.tau
+        add_cyl(bm, x1 + 0.235 * math.cos(a), 0.235 * math.sin(a), 0.03, yf - 0.04, -yf + 0.04, 10)
+    make_obj("TipCore", bm, M["dark"], root, bevel=0.008)
     bm = bmesh.new()
     add_cyl(bm, x1, 0, 0.07, yf - 0.055, -yf + 0.055, 24)
-    make_obj("TipGlow", bm, m_glow, root)
+    make_obj("TipGlow", bm, M["glow"], root)
 
     # リベット
     bm = bmesh.new()
     for xr in [x0 + 1.15 + 0.62 * i for i in range(int((BAR_LENGTH - 1.6) / 0.62))]:
-        for zr in (0.34, -0.34):
-            add_cyl(bm, xr, zr, 0.035, yf - 0.02, -yf + 0.02, 12)
-    make_obj("Rivets", bm, m_steel, root, bevel=0.008)
+        for zr in (0.36, -0.36):
+            add_cyl(bm, xr, zr, 0.03, yf - 0.018, -yf + 0.018, 12)
+    make_obj("Rivets", bm, M["steel"], root, bevel=0.008)
 
 
-def build_chain(root, m_teeth, m_link):
+def build_chain(root, M):
     x0, x1 = BAR_X0, BAR_X0 + BAR_LENGTH
     r = BAR_RADIUS + 0.02
     per = 2 * (x1 - x0) + 2 * math.pi * r
@@ -298,135 +474,228 @@ def build_chain(root, m_teeth, m_link):
     # サメのヒレ型の刃（u: 進行方向, v: 外向き）。刃先は後ろへ反らす
     fin = [(-0.19, -0.06), (0.17, -0.06), (0.15, 0.04), (0.04, h * 0.5),
            (-0.12, h), (-0.15, h * 0.72), (-0.11, h * 0.42), (-0.20, 0.06)]
-    bm_t = bmesh.new()
-    bm_l = bmesh.new()
+    # 刃先側の研いだエッジ（少しだけ厚く、明るい金属）
+    edge = [(0.10, 0.04), (0.15, 0.04), (0.04, h * 0.5), (-0.12, h),
+            (-0.115, h * 0.86), (0.0, h * 0.46)]
+    # 刃の根元の段（デプスゲージ風）
+    step = [(-0.19, -0.06), (0.05, -0.06), (0.05, 0.10), (-0.19, 0.10)]
+    bm_t, bm_e, bm_l, bm_r = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
     for i in range(n):
         p, t, nrm = track_point(i * pitch, x0, x1, r)
         add_prism(bm_t, fin, -0.035, 0.035, frame=(p, t, nrm))
-        # 刃の左右のリンクプレート（つなぎ目）
+        add_prism(bm_e, edge, -0.04, 0.04, frame=(p, t, nrm))
+        add_prism(bm_t, step, -0.045, 0.045, frame=(p, t, nrm))
+        # 刃の左右のリンクプレート（つなぎ目）とリベット
         q, t2, n2 = track_point(i * pitch + pitch * 0.5, x0, x1, r)
         link = [(-pitch * 0.62, -0.075), (pitch * 0.62, -0.075),
                 (pitch * 0.62, 0.035), (-pitch * 0.62, 0.035)]
         for side in (-1, 1):
             y = side * 0.055
             add_prism(bm_l, link, y - 0.016, y + 0.016, frame=(q, t2, n2))
-    make_obj("Teeth", bm_t, m_teeth, root, bevel=0.008)
-    make_obj("ChainLinks", bm_l, m_link, root, bevel=0.006)
+        for off in (-0.4, 0.4):
+            c = q + t2 * (pitch * off) - n2 * 0.02
+            add_cyl_axis(bm_r, (c.x, -0.08, c.y), (c.x, 0.08, c.y), 0.022, 10)
+    make_obj("Teeth", bm_t, M["teeth"], root, bevel=0.008)
+    make_obj("TeethEdge", bm_e, M["chrome"], root, bevel=0.005)
+    make_obj("ChainLinks", bm_l, M["links"], root, bevel=0.006)
+    make_obj("ChainRivets", bm_r, M["steel"], root, bevel=0.004)
 
 
-def build_body(root, m_steel, m_panel, m_grip, m_glow):
+def build_body(root, M):
     hw = BODY_HALF
     prof = [(-2.75, -0.72), (0.95, -0.72), (1.35, -0.42), (1.35, 0.42),
             (0.95, 0.88), (-0.3, 0.98), (-2.3, 0.98), (-2.75, 0.62)]
     bm = bmesh.new()
     add_prism(bm, prof, -hw, hw)
-    make_obj("Body", bm, m_steel, root, bevel=0.05, segments=3)
+    make_obj("Body", bm, M["steel"], root, bevel=0.05, segments=3)
 
     # 側面の紺パネル（両面、少し小さい輪郭）
     inner = [(-2.6, -0.58), (0.2, -0.58), (0.35, -0.4), (0.35, 0.8),
              (-2.2, 0.85), (-2.6, 0.5)]
     for side in (-1, 1):
         bm = bmesh.new()
-        add_prism(bm, inner, min(side * hw, side * (hw + 0.06)), max(side * hw, side * (hw + 0.06)))
-        make_obj("SidePanel", bm, m_panel, root, bevel=0.025)
+        add_prism(bm, inner, *sorted((side * hw, side * (hw + 0.06))))
+        make_obj("SidePanel", bm, M["panel"], root, bevel=0.025)
 
     yf = -(hw + 0.06)
-    # 放熱スリット
+    # パネルの継ぎ目（縦・横）
+    bm = bmesh.new()
+    add_box(bm, -1.235, -1.21, yf - 0.004, yf + 0.004, -0.56, 0.83)
+    add_box(bm, -1.21, 0.33, yf - 0.004, yf + 0.004, 0.565, 0.59)
+    make_obj("PanelSeams", bm, M["seam"], root)
+    # 上の装甲プレート（継ぎ目の上に一段重ねる）
+    bm = bmesh.new()
+    add_prism(bm, [(-1.15, 0.62), (0.3, 0.62), (0.3, 0.78), (-1.0, 0.82), (-1.15, 0.75)],
+              yf - 0.04, yf + 0.002)
+    make_obj("ArmorPlate", bm, M["dark"], root, bevel=0.012)
+    bm = bmesh.new()
+    for xs in (-0.55, -0.4, -0.25):            # インジケーターLED
+        add_box(bm, xs, xs + 0.09, yf - 0.048, yf - 0.035, 0.67, 0.73)
+    make_obj("LEDs", bm, M["glow"], root)
+
+    # 吸気グリル：フレーム＋暗い奥＋スリット
+    bm = bmesh.new()
+    gx0, gx1, gz0, gz1 = -2.5, -1.3, -0.42, 0.5
+    add_ring(bm, [(gx0, gz0), (gx1, gz0), (gx1, gz1), (gx0, gz1)],
+             [(gx0 + 0.05, gz0 + 0.05), (gx1 - 0.05, gz0 + 0.05),
+              (gx1 - 0.05, gz1 - 0.05), (gx0 + 0.05, gz1 - 0.05)], yf - 0.045, yf + 0.002)
+    make_obj("GrillFrame", bm, M["steel"], root, bevel=0.008)
+    bm = bmesh.new()
+    add_box(bm, gx0 + 0.04, gx1 - 0.04, yf - 0.006, yf + 0.002, gz0 + 0.04, gz1 - 0.04)
+    make_obj("GrillBack", bm, M["seam"], root)
     bm = bmesh.new()
     for k in range(7):
-        x = -2.4 + k * 0.17
-        add_box(bm, x, x + 0.07, yf - 0.03, yf + 0.01, -0.35, 0.45)
-    make_obj("Vents", bm, m_steel, root, bevel=0.012)
+        x = gx0 + 0.1 + k * 0.155
+        add_box(bm, x, x + 0.065, yf - 0.035, yf, gz0 + 0.05, gz1 - 0.05)
+    make_obj("Vents", bm, M["steel"], root, bevel=0.01)
+
+    # パネルの四隅のボルト
+    bm = bmesh.new()
+    for x, z in [(-2.48, -0.47), (0.18, -0.47), (0.22, 0.48), (-2.12, 0.74), (-2.5, 0.42), (-1.22, -0.47)]:
+        add_bolt(bm, x, z, yf, 0.04, 0.03)
+    make_obj("PanelBolts", bm, M["steel"], root, bevel=0.006)
 
     # 光るライン（パネルの縁に沿った折れ線）
     bm = bmesh.new()
-    line = [(-2.45, -0.46), (-0.9, -0.46), (-0.7, -0.30), (0.2, -0.30)]
+    line = [(-2.45, -0.52), (-1.0, -0.52), (-0.8, -0.34), (0.2, -0.34)]
     for a, b in zip(line, line[1:]):
         d = (Vector(b) - Vector(a)).normalized()
-        nn = Vector((-d.y, d.x)) * 0.022
+        nn = Vector((-d.y, d.x)) * 0.02
         add_prism(bm, [tuple(Vector(a) - nn), tuple(Vector(b) - nn),
                        tuple(Vector(b) + nn), tuple(Vector(a) + nn)], yf - 0.012, yf + 0.002)
-    add_box(bm, -2.1, -0.6, yf - 0.012, yf + 0.002, 0.66, 0.70)
-    make_obj("BodyGlow", bm, m_glow, root)
+    add_box(bm, -2.1, -1.35, yf - 0.012, yf + 0.002, 0.66, 0.70)
+    make_obj("BodyGlow", bm, M["glow"], root)
 
-    # サイバーコア（パネル上の円＋光るリング）
-    cx, cz = -0.95, 0.22
+    # サイバーコア（パネル上の円＋光るリング＋放射状のフィン）
+    cx, cz = -0.62, 0.13
     bm = bmesh.new()
     add_cyl(bm, cx, cz, 0.36, yf - 0.06, yf + 0.01, 48)
-    make_obj("CoreRim", bm, m_steel, root, bevel=0.015)
+    make_obj("CoreRim", bm, M["steel"], root, bevel=0.015)
     bm = bmesh.new()
-    pts_o = arc(cx, cz, 0.27, 0, 360, 48)[:-1]
-    pts_i = arc(cx, cz, 0.22, 0, 360, 48)[:-1]
-    # リング＝外周と内周を面で結ぶ
-    yA, yB = yf - 0.075, yf - 0.055
-    vo = [bm.verts.new((x, yA, z)) for x, z in pts_o]
-    vi = [bm.verts.new((x, yA, z)) for x, z in pts_i]
-    vo2 = [bm.verts.new((x, yB, z)) for x, z in pts_o]
-    vi2 = [bm.verts.new((x, yB, z)) for x, z in pts_i]
-    for i in range(48):
-        j = (i + 1) % 48
-        bm.faces.new((vo[i], vo[j], vi[j], vi[i]))
-        bm.faces.new((vo2[i], vi2[i], vi2[j], vo2[j]))
-        bm.faces.new((vo[i], vo2[i], vo2[j], vo[j]))
-        bm.faces.new((vi[i], vi[j], vi2[j], vi2[i]))
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    make_obj("CoreRing", bm, m_glow, root)
+    add_ring(bm, arc(cx, cz, 0.27, 0, 360, 48)[:-1], arc(cx, cz, 0.23, 0, 360, 48)[:-1],
+             yf - 0.075, yf - 0.055)
+    make_obj("CoreRing", bm, M["glow"], root)
     bm = bmesh.new()
+    for k in range(12):
+        a = k / 12 * math.tau
+        c, s_ = math.cos(a), math.sin(a)
+        add_prism(bm, [(cx + 0.29 * c - 0.012 * s_, cz + 0.29 * s_ + 0.012 * c),
+                       (cx + 0.34 * c - 0.012 * s_, cz + 0.34 * s_ + 0.012 * c),
+                       (cx + 0.34 * c + 0.012 * s_, cz + 0.34 * s_ - 0.012 * c),
+                       (cx + 0.29 * c + 0.012 * s_, cz + 0.29 * s_ - 0.012 * c)],
+                  yf - 0.085, yf - 0.06)
     add_cyl(bm, cx, cz, 0.15, yf - 0.09, yf, 32)
-    make_obj("CoreCap", bm, m_panel, root, bevel=0.02)
+    make_obj("CoreCap", bm, M["dark"], root, bevel=0.01)
     bm = bmesh.new()
     add_cyl(bm, cx, cz, 0.05, yf - 0.1, yf, 16)
-    make_obj("CoreDot", bm, m_glow, root)
+    make_obj("CoreDot", bm, M["glow"], root)
+
+    # 上面の冷却フィン（横から見るとシルエットに効く）
+    bm = bmesh.new()
+    for k in range(11):
+        x = -2.05 + k * 0.14
+        for ya, yb in ((-0.38, -0.15), (0.15, 0.38)):
+            add_box(bm, x, x + 0.05, ya, yb, 0.95, 1.12)
+    make_obj("CoolingFins", bm, M["steel"], root, bevel=0.01)
+
+    # 下面のバッテリーセル（光るバンド付き）とブラケット
+    bm = bmesh.new()
+    yb_, zb = -0.18, -0.88
+    add_cyl_axis(bm, (-2.45, yb_, zb), (-0.55, yb_, zb), 0.15, 32)
+    make_obj("Battery", bm, M["dark"], root, bevel=0.01)
+    bm = bmesh.new()
+    for xs in (-2.3, -1.55, -0.8):
+        add_box(bm, xs, xs + 0.12, yb_ - 0.12, yb_ + 0.12, zb, -0.68)
+    add_cyl_axis(bm, (-2.55, yb_, zb), (-2.45, yb_, zb), 0.11, 24)
+    add_cyl_axis(bm, (-0.55, yb_, zb), (-0.45, yb_, zb), 0.11, 24)
+    make_obj("BatteryBrackets", bm, M["steel"], root, bevel=0.008)
+    bm = bmesh.new()
+    for xs in (-2.05, -1.25, -1.15, -1.05):
+        add_cyl_axis(bm, (xs, yb_, zb), (xs + 0.04, yb_, zb), 0.155, 32)
+    make_obj("BatteryGlow", bm, M["glow"], root)
+
+    # 背面のエンドキャップ（ゴムのリブ）
+    bm = bmesh.new()
+    for k in range(5):
+        z = -0.55 + k * 0.24
+        add_box(bm, -2.85, -2.72, -0.34, 0.34, z, z + 0.12)
+    make_obj("EndCap", bm, M["grip"], root, bevel=0.02)
 
     # クラッチカバー（バーの付け根）
     bm = bmesh.new()
     add_cyl(bm, 0.75, -0.05, 0.55, -hw - 0.14, hw + 0.14, 48)
-    make_obj("ClutchCover", bm, m_steel, root, bevel=0.03, segments=3)
+    make_obj("ClutchCover", bm, M["steel"], root, bevel=0.03, segments=3)
+    bm = bmesh.new()
+    add_ring(bm, arc(0.75, -0.05, 0.5, 0, 360, 48)[:-1], arc(0.75, -0.05, 0.3, 0, 360, 48)[:-1],
+             -hw - 0.17, -hw - 0.13)
+    make_obj("ClutchFace", bm, M["dark"], root, bevel=0.01)
     bm = bmesh.new()
     for k in range(6):
         a = k / 6 * math.tau
-        add_cyl(bm, 0.75 + 0.38 * math.cos(a), -0.05 + 0.38 * math.sin(a), 0.05,
-                -hw - 0.18, hw + 0.18, 6)
-    add_cyl(bm, 0.75, -0.05, 0.16, -hw - 0.2, hw + 0.2, 6)
-    make_obj("Nuts", bm, m_panel, root, bevel=0.01)
+        add_cyl(bm, 0.75 + 0.4 * math.cos(a), -0.05 + 0.4 * math.sin(a), 0.045,
+                -hw - 0.2, hw + 0.2, 6)
+    add_cyl(bm, 0.75, -0.05, 0.16, -hw - 0.22, hw + 0.22, 6)
+    make_obj("Nuts", bm, M["steel"], root, bevel=0.01)
     bm = bmesh.new()
-    pts = arc(0.75, -0.05, 0.47, 200, 340, 20)
-    pts_in = arc(0.75, -0.05, 0.43, 340, 200, 20)
-    add_prism(bm, pts + pts_in, -hw - 0.155, -hw - 0.135)
-    make_obj("ClutchGlow", bm, m_glow, root)
+    add_ring(bm, arc(0.75, -0.05, 0.27, 0, 360, 40)[:-1], arc(0.75, -0.05, 0.22, 0, 360, 40)[:-1],
+             -hw - 0.19, -hw - 0.16)
+    make_obj("ClutchGlow", bm, M["glow"], root)
+    # バーの上の小さなグリル
+    bm = bmesh.new()
+    add_box(bm, 0.45, 1.05, yf + 0.01, -hw + 0.005, 0.55, 0.78)
+    make_obj("TopGrill", bm, M["dark"], root, bevel=0.01)
+    bm = bmesh.new()
+    for k in range(4):
+        x = 0.52 + k * 0.13
+        add_box(bm, x, x + 0.06, yf - 0.02, yf + 0.01, 0.59, 0.74)
+    make_obj("TopGrillSlats", bm, M["steel"], root, bevel=0.006)
 
     # 上のリアハンドル（ループ）とトリガー
     top = rounded_path([(-2.35, 0, 0.9), (-2.35, 0, 1.6), (-0.55, 0, 1.6), (-0.2, 0, 0.95)], 0.25)
-    tube("RearHandle", top, 0.1, m_grip, root)
+    tube("RearHandle", top, 0.1, M["grip"], root)
     bm = bmesh.new()
     add_prism(bm, [(-1.0, 1.25), (-0.75, 1.25), (-0.85, 1.48), (-1.05, 1.48)], -0.05, 0.05)
-    make_obj("Trigger", bm, m_panel, root, bevel=0.015)
+    make_obj("Trigger", bm, M["dark"], root, bevel=0.015)
+    bm = bmesh.new()    # ハンドルの根元のカラー
+    for p0, p1 in (((-2.35, 0, 0.98), (-2.35, 0, 1.12)), ((-0.24, 0, 1.0), (-0.3, 0, 1.12))):
+        add_cyl_axis(bm, p0, p1, 0.13, 24)
+    make_obj("HandleCollars", bm, M["steel"], root, bevel=0.01)
 
     # フロントハンドル（本体を跨ぐアーチ）
     xf = 0.05
     arch = rounded_path([(xf, -0.6, -0.5), (xf, -0.72, 1.35), (xf, 0.72, 1.35), (xf, 0.6, -0.5)], 0.35)
-    tube("FrontHandle", arch, 0.085, m_grip, root)
+    tube("FrontHandle", arch, 0.085, M["grip"], root)
 
-    # 背面のケーブル（光る管）
+    # 背面のケーブル（光る管＋金属のカラー）
     cable = rounded_path([(-2.7, -0.2, 0.3), (-3.05, -0.25, 0.6), (-2.85, -0.15, 1.35), (-2.35, -0.1, 1.45)], 0.25)
-    tube("Cable", cable, 0.04, m_glow, root)
+    tube("Cable", cable, 0.04, M["glow"], root)
     cable2 = rounded_path([(-2.7, 0.15, 0.1), (-3.15, 0.2, 0.4), (-3.0, 0.2, 1.5), (-2.35, 0.1, 1.55)], 0.3)
-    tube("Cable2", cable2, 0.05, m_panel, root)
+    tube("Cable2", cable2, 0.05, M["panel"], root)
+    bm = bmesh.new()
+    for path, rr in ((cable, 0.06), (cable2, 0.07)):
+        for k in range(1, len(path) - 1, 3):
+            d = (path[k + 1] - path[k]).normalized()
+            add_cyl_axis(bm, path[k] - d * 0.03, path[k] + d * 0.03, rr, 16)
+    make_obj("CableCollars", bm, M["steel"], root, bevel=0.005)
 
 
 def build_chainsaw():
     root = link_obj(bpy.data.objects.new("Chainsaw", None))
-    m_steel = steel_material("Steel", STEEL_COLOR, STEEL_ROUGH)
-    m_teeth = steel_material("Teeth", tuple(min(1, c * 1.12) for c in STEEL_COLOR[:3]) + (1,),
-                             STEEL_ROUGH * 0.7)
-    m_link = steel_material("Links", tuple(c * 0.45 for c in STEEL_COLOR[:3]) + (1,), 0.35)
-    m_panel = principled("Panel", PANEL_COLOR, 0.0, 0.4, coat=0.3)
-    m_grip = principled("Grip", GRIP_COLOR, 0.0, 0.6)
-    m_glow = glow_material()
-    build_bar(root, m_steel, m_panel, m_glow)
-    build_chain(root, m_teeth, m_link)
-    build_body(root, m_steel, m_panel, m_grip, m_glow)
-    # 左側面（-Y）を上に向けて床に寝かせる。フロントハンドルの張り出し分だけ浮かせる
+    M = {
+        "steel": steel_material("Steel", STEEL_COLOR, STEEL_ROUGH),
+        "teeth": steel_material("Teeth", tuple(c * 0.8 for c in STEEL_COLOR[:3]) + (1,), 0.3),
+        "chrome": steel_material("Chrome", tuple(min(1, c * 1.3) for c in STEEL_COLOR[:3]) + (1,), 0.1),
+        "links": steel_material("Links", tuple(c * 0.4 for c in STEEL_COLOR[:3]) + (1,), 0.35),
+        "dark": steel_material("DarkMetal", (0.07, 0.08, 0.11, 1.0), 0.3),
+        "panel": panel_material(),
+        "grip": grip_material(),
+        "seam": principled("Seam", (0.005, 0.006, 0.01, 1), 0.0, 0.6),
+        "glow": glow_material(),
+    }
+    build_bar(root, M)
+    build_chain(root, M)
+    build_body(root, M)
+    # 左側面（-Y）を上に向けて床に寝かせる。いちばん張り出した部分の分だけ浮かせる
     root.rotation_euler = (math.radians(-90), 0, math.radians(SAW_ANGLE))
     root.location = (0, 0, 0.81)
     return root
