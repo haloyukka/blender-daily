@@ -9,8 +9,8 @@ Blender制作日記 2026-12-02 : サイバネティックなナイフ (Cyberneti
 
 内容:
   - 金×銀のメカニカルなフォルダーナイフ（架空のSF風。既存の製品の再現ではない）
-  - 刃は「背の厚み・先細りの幅・研ぎの面」を数値で組んだメッシュ。刃先の研ぎ面は金メッキ、
-    平らな面に金の象嵌ラインとシアンの点線
+  - 刃は「先端ほど背の側へ反る中心線」に沿って、幅広の腹と研ぎの面を組んだメッシュ。刃先の研ぎ面は金メッキ、
+    背には金のプレート（スリットとネオン入り）、研ぎ面にシアンの点線
   - ハンドルは「金のフレーム」＋「銀と紺のパネル」。真ん中は窓にして、金のコイルバネ・ギア・
     ネオンのラインが見える。ピボットは金のリングとシアンのネオンリング、柄尻は六角
   - 暗いホリゾントの床に、ナイフの設計図（アウトライン・側面図・寸法線）をネオンの細線で描く
@@ -40,9 +40,10 @@ GLOW_STRENGTH = 9.0                      # 発光の強さ（上げすぎると�
 CAVITY = 0.6                             # 溝の奥の汚れの濃さ
 BRUSH_STRENGTH = 0.06                    # ヘアラインの凹凸の強さ
 HEX_SCALE = 9.0                          # 紺パネルの六角セルの細かさ
-BLADE_LEN = 12.2                         # 刃の長さ（ピボットから先端まで＋根元）
-BLADE_W0 = 3.5                           # 刃の根元の幅
-BLADE_BELLY = 0.1                        # 刃のふくらみ（刃先の腹の張り出し）
+BLADE_LEN = 13.6                         # 刃の長さ（中心線の弧長。根元はハンドルの中）
+BLADE_CURVE = 30.0                       # 刃の反り（度。先端が背の側へ曲がる角度）
+BLADE_W0 = 4.4                           # 刃の根元の幅
+BLADE_BELLY = 0.12                       # 刃のふくらみ（刃先の腹の張り出し）
 SPRING_TURNS = 12                        # 窓の中のコイルバネの巻き数
 GEAR_TEETH = 14                          # 窓の中のギアの歯数
 BLUEPRINT_STRENGTH = 2.2                 # 床の設計図の光の強さ（0で消す）
@@ -476,12 +477,46 @@ def add_bar(bm, p0, p1, hw, y0, y1):
 # ---------------------------------------------------------------
 # 刃：背の厚み＋先細りの幅＋研ぎ面の断面を並べたメッシュ
 # ---------------------------------------------------------------
-def spine_z(t):
-    return 1.75 - 0.5 * t - 1.25 * t ** 3.2
+def _make_centerline(n=400):
+    """刃の中心線：根元はまっすぐ、先端ほど背の側（+Z）へ反る"""
+    pts, x, z, dt = [], BL_X0, 0.0, 1.0 / n
+    for i in range(n + 1):
+        phi = math.radians(BLADE_CURVE) * (i * dt) ** 1.6
+        pts.append((x, z, phi))
+        x -= math.cos(phi) * BLADE_LEN * dt
+        z += math.sin(phi) * BLADE_LEN * dt
+    return pts
+
+
+CENTER = None
+
+
+def centerline(t):
+    global CENTER
+    if CENTER is None:
+        CENTER = _make_centerline()
+    f = min(max(t, 0.0), 1.0) * (len(CENTER) - 1)
+    i = min(int(f), len(CENTER) - 2)
+    a = f - i
+    p, q = CENTER[i], CENTER[i + 1]
+    return tuple(p[k] + (q[k] - p[k]) * a for k in range(3))
 
 
 def blade_w(t):
-    return BLADE_W0 * (1 - t ** 1.7) ** 0.8 * (1 + BLADE_BELLY * math.sin(math.pi * t))
+    """刃の幅：根元から先端近くまで広いまま保ち、最後に一気に尖る"""
+    return BLADE_W0 * (1 - t ** 3.2) ** 1.0 * (1 + BLADE_BELLY * math.sin(math.pi * t))
+
+
+def spine_lat(t):
+    """中心線から背までの距離。背側を少し詰めて、刃先側に腹を張り出させる"""
+    return blade_w(t) * (0.5 - 0.2 * min(1.0, t / 0.8))
+
+
+def pos(t, u):
+    """刃の上の点（XZ）。t=根元→先端、u=背(0)→刃先(1)"""
+    cx, cz, phi = centerline(t)
+    lam = spine_lat(t) - u * blade_w(t)
+    return (cx + math.sin(phi) * lam, cz + math.cos(phi) * lam)
 
 
 def blade_h(t):
@@ -489,13 +524,9 @@ def blade_h(t):
     return 0.14 * (1 - 0.92 * max(0.0, (t - 0.55) / 0.45) ** 1.6)
 
 
-def bx(t):
-    return BL_X0 - BLADE_LEN * t
-
-
 # 断面の点：(u, 厚みの係数)。u=0が背、u=1が刃先。+Yが奥、-Yが見せる面
-PROFILE = [(0.0, -0.75), (0.04, -1.0), (0.30, -1.0), (0.90, -0.28), (1.0, 0.0),
-           (0.90, 0.28), (0.30, 1.0), (0.04, 1.0), (0.0, 0.75)]
+PROFILE = [(0.0, -0.75), (0.04, -1.0), (0.42, -1.0), (0.92, -0.28), (1.0, 0.0),
+           (0.92, 0.28), (0.42, 1.0), (0.04, 1.0), (0.0, 0.75)]
 
 
 def front_y(t, u):
@@ -510,12 +541,16 @@ def front_y(t, u):
 
 def build_blade(root, M):
     bm = bmesh.new()
-    STEPS = 130
+    STEPS = 150
     rings = []
     for i in range(STEPS + 1):
         t = i / STEPS
-        w, h, zs, x = blade_w(t), blade_h(t), spine_z(t), bx(t)
-        rings.append([bm.verts.new((x, h * k, zs - u * w)) for u, k in PROFILE])
+        h = blade_h(t)
+        ring = []
+        for u, k in PROFILE:
+            x, z = pos(t, u)
+            ring.append(bm.verts.new((x, h * k, z)))
+        rings.append(ring)
     n = len(PROFILE)
     for i in range(STEPS):
         for j in range(n):
@@ -525,36 +560,71 @@ def build_blade(root, M):
     bm.faces.new(rings[0][::-1])                            # 茎の端（隠れる）
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    ob = make_obj("Blade", bm, [M["blade"], M["gold"]], root, smooth=False)
-    return ob
+    return make_obj("Blade", bm, [M["blade"], M["gold"]], root, smooth=False)
+
+
+def _face_front(bm):
+    """最初の面（見せる面）が -Y を向くよう、全体の向きをそろえる"""
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.faces.ensure_lookup_table()
+    if bm.faces[0].normal.y > 0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces)
 
 
 def blade_strip(root, name, mat, t0, t1, u, hw, lift=0.004):
-    """刃の見せる面に沿って貼る細い帯（象嵌・ネオン）"""
+    """刃の見せる面に沿って貼る細い帯（象嵌・ネオン・スリット）"""
     bm = bmesh.new()
     steps = max(2, int((t1 - t0) * 120))
     L, R = [], []
     for i in range(steps + 1):
         t = t0 + (t1 - t0) * i / steps
-        w = blade_w(t)
-        du = hw / max(w, 0.2)
+        du = hw / max(blade_w(t), 0.2)
         for uu, arr in ((u - du, L), (u + du, R)):
-            arr.append(bm.verts.new((bx(t), front_y(t, uu) - lift, spine_z(t) - uu * w)))
+            x, z = pos(t, uu)
+            arr.append(bm.verts.new((x, front_y(t, uu) - lift, z)))
     for i in range(steps):
         bm.faces.new((L[i], L[i + 1], R[i + 1], R[i]))
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    # 見せる面（-Y）向きに揃える
-    if bm.faces[0].normal.y > 0:
-        bmesh.ops.reverse_faces(bm, faces=bm.faces)
+    _face_front(bm)
+    return make_obj(name, bm, mat, root, smooth=False)
+
+
+def blade_band(root, name, mat, t0, t1, u_out, u_in, lift=0.02, base=0.004):
+    """刃の背側に載せる、厚みのある金のプレート（u_out〜u_in の帯）"""
+    bm = bmesh.new()
+    steps = int((t1 - t0) * 140)
+    to, ti, bo, bi = [], [], [], []
+    for i in range(steps + 1):
+        t = t0 + (t1 - t0) * i / steps
+        for uu, tl, bl in ((u_out(t), to, bo), (u_in(t), ti, bi)):
+            x, z = pos(t, uu)
+            y = front_y(t, uu)
+            tl.append(bm.verts.new((x, y - lift, z)))
+            bl.append(bm.verts.new((x, y - base, z)))
+    for i in range(steps):
+        bm.faces.new((to[i], to[i + 1], ti[i + 1], ti[i]))
+        bm.faces.new((to[i], bo[i], bo[i + 1], to[i + 1]))
+        bm.faces.new((ti[i], ti[i + 1], bi[i + 1], bi[i]))
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    _face_front(bm)
     return make_obj(name, bm, mat, root, smooth=False)
 
 
 def build_blade_inlays(root, M):
-    blade_strip(root, "GoldInlay", M["gold"], 0.05, 0.90, 0.30, 0.035)
-    for i in range(8):                               # 点線のネオン
-        a = 0.14 + i * 0.085
-        blade_strip(root, f"NeonDash{i}", M["glowB"], a, a + 0.05, 0.16, 0.04)
-    blade_strip(root, "NeonTip", M["glowA"], 0.80, 0.93, 0.62, 0.026)
+    def u_in(t):
+        f = min(1.0, max(0.0, (t - 0.38) / 0.28))
+        return 0.40 - 0.35 * f * f * (3 - 2 * f)
+    blade_band(root, "SpinePlate", M["goldplate"], 0.03, 0.66, lambda t: 0.045, u_in)
+    # プレートのスリット（黒）と、中のネオン
+    blade_strip(root, "Slot1", M["black"], 0.10, 0.25, 0.20, 0.055, lift=0.03)
+    blade_strip(root, "Slot2", M["black"], 0.29, 0.38, 0.20, 0.05, lift=0.03)
+    blade_strip(root, "Slot3", M["black"], 0.42, 0.50, 0.12, 0.032, lift=0.03)
+    blade_strip(root, "SlotNeon1", M["glowB"], 0.12, 0.23, 0.20, 0.02, lift=0.034)
+    blade_strip(root, "SlotNeon2", M["glowA"], 0.31, 0.36, 0.20, 0.018, lift=0.034)
+    blade_strip(root, "GoldBar", M["gold"], 0.20, 0.29, 0.64, 0.05, lift=0.006)
+    for i in range(7):                               # 点線のネオン（研ぎ面の上）
+        a = 0.31 + i * 0.07
+        blade_strip(root, f"NeonDash{i}", M["glowB"], a, a + 0.04, 0.58, 0.035)
+    blade_strip(root, "NeonTip", M["glowA"], 0.80, 0.93, 0.60, 0.026)
 
 
 # ---------------------------------------------------------------
@@ -716,10 +786,10 @@ def build_pommel(root, M):
 def build_thumb_stud(root, M):
     bm = bmesh.new()
     add_cyl(bm, -2.35, 1.0, 0.34, -0.5, -0.12, 32)
-    make_obj("StudRing", bm, M["gold"], root, bevel=0.04, segments=3)
+    make_obj("StudRing", bm, M["dark"], root, bevel=0.04, segments=3)
     bm = bmesh.new()
     add_cyl(bm, -2.35, 1.0, 0.2, -0.53, -0.45, 24)
-    make_obj("StudTop", bm, M["silver"], root, bevel=0.02)
+    make_obj("StudTop", bm, M["gold"], root, bevel=0.02)
     bm = bmesh.new()
     add_ring(bm, arc(-2.35, 1.0, 0.27, 0, 360, 24)[:-1], arc(-2.35, 1.0, 0.23, 0, 360, 24)[:-1], -0.505, -0.47)
     make_obj("StudNeon", bm, M["glowB"], root)
@@ -738,6 +808,7 @@ def build_knife():
     M = {
         "blade": steel_material("Blade", BLADE_COLOR, BLADE_ROUGH),
         "gold": gold,
+        "goldplate": steel_material("GoldPlate", (1.0, 0.8, 0.32, 1.0), 0.3),
         "silver": steel_material("Silver", SILVER_COLOR, 0.22),
         "dark": steel_material("DarkMetal", DARK_COLOR, 0.35),
         "black": principled("Black", (0.004, 0.004, 0.006, 1.0), 0.0, 0.6),
@@ -760,8 +831,8 @@ def build_knife():
 
 def knife_outline():
     """設計図用：刃とハンドルの輪郭（XZ平面）"""
-    blade = [(bx(i / 60), spine_z(i / 60)) for i in range(61)]
-    blade += [(bx(i / 60), spine_z(i / 60) - blade_w(i / 60)) for i in range(60, -1, -1)]
+    blade = [pos(i / 60, 0.0) for i in range(61)]
+    blade += [pos(i / 60, 1.0) for i in range(60, -1, -1)]
     return blade, handle_outline()
 
 
