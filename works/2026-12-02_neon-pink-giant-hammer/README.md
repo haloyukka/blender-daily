@@ -39,16 +39,19 @@ blender --background --python neon_pink_giant_hammer.py -- --render render.png
 | `NEON_COLOR` / `NEON_STRENGTH` | エンブレムなど光る部分の色／強さ（上げると白っぽく飛ぶ） | ピンク / 1.6 |
 | `BODY_COLOR` | ボディの黒 | ほんのり紫がかった黒 |
 | `STEEL_COLOR` / `GOLD_COLOR` | 打撃面・金具の鋼／鈴の金 | 暗めの鋼 / 金 |
-| `HEAD_LEN` / `HEAD_H` / `HEAD_D` | ヘッドの長さ／高さ／厚み | 1.56 / 0.95 / 0.85 |
-| `HANDLE_LEN` | 柄の長さ | 3.4 |
+| `HEAD_LEN` / `HEAD_H` / `HEAD_D` | ヘッドの長さ／高さ／厚み（倍率をかける前） | 1.56 / 0.95 / 0.85 |
+| `HANDLE_LEN` | 柄の長さ | 5.2 |
+| `HEAD_SCALE` | ヘッド全体（金具・耳・エンブレム込み）の倍率 | 1.8 |
 | `TILT_DEG` / `YAW_DEG` | 立てかけの傾き／向き | 20 / -16 |
 | `EAR_TILT_DEG` | 猫耳の開き | 12 |
-| `CHAIN_LINKS` / `CHAIN_SWAY_DEG` | 鎖の輪の数／鎖が流れる角度 | 8 / 5 |
+| `CHAIN_LINKS` / `CHAIN_SWAY_DEG` | 鎖の輪の数／鎖が流れる角度 | 6 / 5 |
 | `RIM_LEFT` / `RIM_RIGHT` | 左右のリムライトの色 | シアン / ピンク |
 | `FLOOR_COLOR` | 床・背景の色 | 黒に近い紫 |
 | `FSTOP` | ボケの強さ（小さいほどボケる） | 5.0 |
 
 ## メモ
+
+- ヘッドは親の Empty をまとめて拡大している（`HEAD_SCALE`）。柄の長さを変えると、舞台・ライト・カメラも同じ比率で動く
 
 - 下調べ：鎖は、Blender 公式の bmesh サンプル（`bmesh.ops.spin` で輪を作って複製・回転）と、Oscurart の Chain Maker（輪を経路に沿って複製）を見比べた。どちらも「輪を1つ作って、交互に回して並べる」形なので、輪はカーブではなく自作の `sweep()` で作り、位置は針金の太さから計算する形にした
 - 黒いパーツは、広い面が大きなライトを鏡のように映して灰色になる。ボディは粗さを上げて、前面のパネルは別の黒マテリアル（スペキュラ弱め）にして、黒をつぶさずに保った

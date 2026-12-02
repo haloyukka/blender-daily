@@ -39,11 +39,12 @@ RIM_RIGHT = (1.0, 0.2, 0.65)             # 右リムライト（ピンク）
 HEAD_LEN = 1.56                          # ヘッド本体の長さ（打撃面の金具は別）
 HEAD_H = 0.95                            # ヘッドの高さ（柄の方向）
 HEAD_D = 0.85                            # ヘッドの厚み（前後）
-HANDLE_LEN = 3.4                         # 柄の長さ（石突きからヘッドの中心まで）
+HANDLE_LEN = 5.2                         # 柄の長さ（石突きからヘッドの中心まで）
+HEAD_SCALE = 1.8                         # ヘッド全体（金具・耳・エンブレム込み）の倍率
 TILT_DEG = 20.0                          # 立てかけの傾き（右にたおす角度）
 YAW_DEG = -16.0                          # 向き（マイナスで正面が少し左を向く）
 EAR_TILT_DEG = 12.0                      # 猫耳の開き
-CHAIN_LINKS = 8                          # 鎖の輪の数
+CHAIN_LINKS = 6                          # 鎖の輪の数
 CHAIN_SWAY_DEG = 5.0                     # 鎖のゆれ（右へ流れる角度）
 FSTOP = 5.0                              # ボケの強さ（小さいほどボケる）
 RESOLUTION = (1080, 1350)                # SNS向け 4:5
@@ -53,9 +54,11 @@ TURNTABLE = False                        # True で120フレームの回転ア�
 # 形の固定寸法
 POMMEL_R = 0.14      # 石突き（ボール）の半径
 CAP_LEN = 0.30       # 打撃面の金具の長さ
-LINK_HL = 0.085      # 鎖の輪：中心線の半長
-LINK_HW = 0.055      # 鎖の輪：中心線の半幅
-LINK_R = 0.022       # 鎖の針金の太さ（半径）
+K = HEAD_SCALE
+LINK_HL = 0.085 * K  # 鎖の輪：中心線の半長
+LINK_HW = 0.055 * K  # 鎖の輪：中心線の半幅
+LINK_R = 0.022 * K   # 鎖の針金の太さ（半径）
+SCENE_S = HANDLE_LEN / 3.4  # 舞台・カメラ・ライトの倍率（柄の長さに合わせる）
 
 ROOT = None          # ハンマー全体の親（main で作る）
 
@@ -294,7 +297,7 @@ def build_head(M, P):
 
 
 def build_handle(M, P):
-    r = 0.075
+    r = 0.09
     z0 = POMMEL_R * 1.6
     cyl("Shaft", r, HANDLE_LEN - z0 + 0.1, (0, 0, (z0 + HANDLE_LEN + 0.1) / 2), "Z", M["body"], P, segs=40)
     # 石突き（ピンクのボール）と首の金具
@@ -302,7 +305,7 @@ def build_handle(M, P):
     cyl("PommelNeck", 0.105, 0.07, (0, 0, POMMEL_R * 1.75), "Z", M["steel"], P, bevel=0.015)
     torus("PommelRing", 0.065, 0.016, (0.115, 0, POMMEL_R * 1.75), rot=(0, math.pi / 2, 0), mat=M["steel"], parent=P, seg=28, rseg=8)
     # グリップ：黒いゴムの太め＋ピンクのらせんテープ
-    g0, g1 = 0.42, 1.55
+    g0, g1 = 0.42, HANDLE_LEN * 0.46
     cyl("Grip", 0.092, g1 - g0, (0, 0, (g0 + g1) / 2), "Z", M["rubber"], P, segs=40, bevel=0.02)
     turns = 8.0
     n = 160
@@ -314,19 +317,26 @@ def build_handle(M, P):
     bm = sweep(pts, 0.014, 8, closed=False, ref=lambda i, Pt: Vector((Pt.x, Pt.y, 0)))
     make_obj("GripTape", bm, M["tape"], parent=P)
     # 金具のリング（柄の途中）
-    for z, rr, h in ((g0 - 0.03, 0.105, 0.07), (g1 + 0.03, 0.105, 0.07), (2.25, 0.098, 0.06), (2.33, 0.098, 0.03)):
+    for z, rr, h in ((g0 - 0.03, 0.105, 0.07), (g1 + 0.03, 0.105, 0.07), (HANDLE_LEN * 0.68, 0.098, 0.06), (HANDLE_LEN * 0.68 + 0.08, 0.098, 0.03)):
         cyl(f"Collar{z:.2f}", rr, h, (0, 0, z), "Z", M["steel"], P, bevel=0.012)
-    cyl("PinkRing", 0.101, 0.05, (0, 0, 2.29), "Z", M["pink"], P, bevel=0.01)
+    cyl("PinkRing", 0.101, 0.05, (0, 0, HANDLE_LEN * 0.68 + 0.04), "Z", M["pink"], P, bevel=0.01)
     # ヘッド直下のスリーブ
-    sl_top = HANDLE_LEN - HEAD_H / 2
+    sl_top = HANDLE_LEN - HEAD_H * K / 2
     cyl("Sleeve", 0.115, 0.2, (0, 0, sl_top - 0.08), "Z", M["steel"], P, bevel=0.02)
     cyl("SleevePink", 0.12, 0.045, (0, 0, sl_top - 0.2), "Z", M["pink"], P, bevel=0.01)
 
 
 def build_bow(M, P):
     """柄に結んだピンクのリボン（くさび形の羽2枚＋結び目＋たれ）"""
-    z = 2.55
+    z = HANDLE_LEN - HEAD_H * K / 2 - 1.0
     cy = -0.09
+    bs = 1.0 + (K - 1.0) * 0.8                          # ヘッドに合わせて大きく
+    G = bpy.data.objects.new("BowGroup", None)
+    bpy.context.collection.objects.link(G)
+    G.parent = P
+    G.scale = (bs, bs, bs)
+    G.location = (0, 0, z * (1 - bs))
+    P = G
     for s in (-1, 1):
         # 羽：横長にひしゃげた球を、外側が少し上がるように傾ける
         sphere(f"BowWing{s}", 0.21, (s * 0.22, cy, z + 0.03), M["pink"], P, scale=(1.0, 0.26, 0.62),
@@ -382,29 +392,29 @@ def build_chain(M, anchor_world, yaw):
     roll_end = yaw + math.pi / 2 + CHAIN_LINKS * math.pi / 2
     qr = qa @ Quaternion((0, 0, 1), roll_end)
     # リングは xz 平面（垂直）の輪：軸 y をロール後の向きに
-    ring_obj = torus("BellRing", 0.05, 0.015, anchor_world + d * (ring_s + 0.045), mat=M["steel"], seg=28, rseg=8)
+    ring_obj = torus("BellRing", 0.05 * K, 0.015 * K, anchor_world + d * (ring_s + 0.045 * K), mat=M["steel"], seg=28, rseg=8)
     ring_obj.rotation_mode = "QUATERNION"
     ring_obj.rotation_quaternion = qr @ Quaternion((1, 0, 0), math.pi / 2)
-    bell_c = anchor_world + d * (ring_s + 0.045 + 0.05 + 0.12)
-    bell = sphere("Bell", 0.13, bell_c, M["gold"], seg=36, rings=18, scale=(1, 1, 0.95))
-    slit = rbox("BellSlit", (0.2, 0.014, 0.014), bell_c + Vector((0, 0, -0.055)), 0.004, M["black"], seg=2)
+    bell_c = anchor_world + d * (ring_s + (0.045 + 0.05 + 0.12) * K)
+    bell = sphere("Bell", 0.13 * K, bell_c, M["gold"], seg=36, rings=18, scale=(1, 1, 0.95))
+    slit = rbox("BellSlit", (0.2 * K, 0.014 * K, 0.014 * K), bell_c + Vector((0, 0, -0.055 * K)), 0.004, M["black"], seg=2)
     slit.rotation_euler = (0, 0, yaw)
     slit.location += Vector((0, 0, 0))
     # 鈴の下のリング → タグ
-    ring2_c = bell_c + d * 0.18
-    ring2 = torus("TagRing", 0.045, 0.014, ring2_c, mat=M["steel"], seg=28, rseg=8)
+    ring2_c = bell_c + d * (0.18 * K)
+    ring2 = torus("TagRing", 0.045 * K, 0.014 * K, ring2_c, mat=M["steel"], seg=28, rseg=8)
     ring2.rotation_mode = "QUATERNION"
     ring2.rotation_quaternion = qr @ Quaternion((1, 0, 0), math.pi / 2)
-    tag_c = ring2_c + d * 0.30
+    tag_c = ring2_c + d * (0.30 * K)
     tq = qa @ Quaternion((0, 0, 1), yaw)
-    tag = rbox("Tag", (0.18, 0.014, 0.56), (0, 0, 0), 0.012, M["steel"])
+    tag = rbox("Tag", (0.18 * K, 0.014 * K, 0.56 * K), (0, 0, 0), 0.012, M["steel"])
     tag.rotation_mode = "QUATERNION"
     tag.rotation_quaternion = tq
     tag.location = tag_c
     for k, zz in enumerate((0.14, 0.05, -0.04, -0.13)):
-        ln = rbox(f"TagLine{k}", (0.10, 0.004, 0.016), (0, -0.008, zz), 0.003, M["black"], seg=1)
+        ln = rbox(f"TagLine{k}", (0.10 * K, 0.004 * K, 0.016 * K), (0, -0.008 * K, zz * K), 0.003, M["black"], seg=1)
         ln.parent = tag
-    band = rbox("TagBand", (0.18, 0.018, 0.07), (0, 0, 0.22), 0.006, M["pink"], seg=2)
+    band = rbox("TagBand", (0.18 * K, 0.018 * K, 0.07 * K), (0, 0, 0.22 * K), 0.006, M["pink"], seg=2)
     band.parent = tag
 
 
@@ -418,13 +428,13 @@ def build_stage(M):
     for i in range(25):
         t = i / 24
         if t < 0.5:
-            y, z = -8 + t * 2 * 11, 0.0
+            y, z = -8 * SCENE_S + t * 2 * 11 * SCENE_S, 0.0
         else:
             a = (t - 0.5) * 2 * (math.pi / 2)
-            y, z = 3 + math.sin(a) * 3.5, 3.5 - math.cos(a) * 3.5
+            y, z = 3 * SCENE_S + math.sin(a) * 3.5 * SCENE_S, 3.5 * SCENE_S - math.cos(a) * 3.5 * SCENE_S
         prof.append((y, z))
-    prof.append((6.5, 11))
-    rows = [[bm.verts.new((x, y, z)) for y, z in prof] for x in (-12, 12)]
+    prof.append((6.5 * SCENE_S, 11 * SCENE_S))
+    rows = [[bm.verts.new((x, y, z)) for y, z in prof] for x in (-12 * SCENE_S, 12 * SCENE_S)]
     for i in range(len(prof) - 1):
         bm.faces.new((rows[0][i], rows[1][i], rows[1][i + 1], rows[0][i + 1]))
     floor = make_obj("Backdrop", bm, None, smooth=True, wn=False)
@@ -449,7 +459,9 @@ def build_lights_camera(target_pt):
             ld.spread = math.radians(spread)
         lo = bpy.data.objects.new(name, ld)
         bpy.context.collection.objects.link(lo)
+        loc = tuple(c * SCENE_S for c in loc)
         lo.location = loc
+        ld.energy = energy * SCENE_S ** 2
         lo.visible_camera = False  # ライト自体は写さない
         lo.visible_diffuse = diffuse
         d = (aim or target_pt) - Vector(loc)
@@ -464,14 +476,14 @@ def build_lights_camera(target_pt):
     area("RimR", (3.6, 2.0, 3.0), 1500, 0.4, RIM_RIGHT, size_y=4.5, spread=30, diffuse=False)
     # 背景の光だまり（ハンマーの後ろにピンク紫のグラデーション）
     sp = bpy.data.lights.new("BgGlow", "SPOT")
-    sp.energy = 1800
+    sp.energy = 1800 * SCENE_S ** 2
     sp.spot_size = math.radians(50)
     sp.spot_blend = 1.0
     sp.color = (0.8, 0.25, 1.0)
     spo = bpy.data.objects.new("BgGlow", sp)
     bpy.context.collection.objects.link(spo)
-    spo.location = (0.5, -1.5, 5.5)
-    d = Vector((0.9, 5.5, 2.6)) - spo.location
+    spo.location = Vector((0.5, -1.5, 5.5)) * SCENE_S
+    d = Vector((0.9, 5.5, 2.6)) * SCENE_S - spo.location
     spo.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
     spo.visible_camera = False
 
@@ -486,7 +498,8 @@ def build_lights_camera(target_pt):
     cd.dof.aperture_fstop = FSTOP
     cam = bpy.data.objects.new("Camera", cd)
     bpy.context.collection.objects.link(cam)
-    cam.location = (target_pt.x + 1.2, -9.4, target_pt.z + 0.6)
+    CS = SCENE_S * 1.04   # カメラはやや近めに
+    cam.location = (target_pt.x + 1.2 * CS, -9.4 * CS, target_pt.z + 0.6 * CS)
     tc = cam.constraints.new("TRACK_TO")
     tc.target = target
     tc.track_axis = "TRACK_NEGATIVE_Z"
@@ -557,7 +570,13 @@ def main():
     ROOT.rotation_euler = (0, tilt, yaw)
     ROOT.location = (0, 0, POMMEL_R * (1 - math.cos(tilt)))   # ボールの最下点が床に触れるように
 
-    anchor_local = build_head(M, ROOT)
+    HG = bpy.data.objects.new("HeadGroup", None)       # ヘッド全体を中心まわりに拡大する親
+    bpy.context.collection.objects.link(HG)
+    HG.parent = ROOT
+    HG.scale = (K, K, K)
+    HG.location = (0, 0, HANDLE_LEN * (1 - K))
+    anchor_local = build_head(M, HG)
+    anchor_local = Vector((0, 0, HANDLE_LEN * (1 - K))) + anchor_local * K
     build_handle(M, ROOT)
     build_bow(M, ROOT)
     bpy.context.view_layer.update()
@@ -567,7 +586,7 @@ def main():
     build_stage(M)
 
     head_world = ROOT.matrix_world @ Vector((0, 0, HANDLE_LEN))
-    target_pt = Vector((head_world.x * 0.5 + 0.35, 0, 2.05))
+    target_pt = Vector((head_world.x * 0.5 + 0.3 * SCENE_S, 0, 1.8 * SCENE_S))
     build_lights_camera(target_pt)
     setup_render(res, samples)
 
