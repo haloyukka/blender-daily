@@ -8,13 +8,15 @@ Blender制作日記 2026-12-02 : サイバネティック・マシンアーム (
   試し用: -- --res 540 675 --samples 24 --render test.png
 
 内容:
-  - 背負い式のバックパック・ユニットから4本の分節アーム（背骨のような節の連なり）が伸びる、
-    架空のオリジナル造形（実在の作品・キャラクターの再現ではない）
+  - 人の背中の脊髄に沿って装備する4本の分節アーム（背骨のような節の連なり）。架空のオリジナル造形
+  - 背骨に沿って椎骨フレーム（白いブロック＋黒い棘突起）を縦に並べ、肩甲骨の下と腰の2か所に
+    ハブ（左右のソケット）を置いて、そこから4本のアームが生える。ハーネスのベルトで体に固定
+  - 4本のアームは ARM_LENGTH で同じ長さに揃える（制御点の形はそのまま、全体を拡縮して合わせる）
   - 各アームは制御点を通るカーブ（Catmull-Rom）を弧長で等分し、1節ずつ位置と向きを計算して置く
     （Array+Curveモディファイアのように節が歪まない。先へ行くほど細く短くなる）
   - 節は白いセラミック装甲＋黒いシェブロン（V字）インレイ＋左右のひれ、継ぎ目に黒い球と発光リング
   - 先端は砲身ユニット（上の2本は単砲身、下の2本は双砲身）
-  - 暗いホリゾントに置き、細長いストリップライトで白い装甲の縁を拾う
+  - 背中側から見る構図。体は顔のないマネキン（装備を見せるための土台）
   Blender 4.x / 5.x 対応
 """
 
@@ -34,9 +36,11 @@ DARK_ROUGH = 0.34                        # 黒い金属の粗さ
 GLOW_COLOR = (0.10, 0.75, 1.0, 1.0)      # 発光色（シアン）
 GLOW_STRENGTH = 14.0                     # 発光の強さ（上げすぎると白く飛ぶ）
 CAVITY = 0.55                            # 溝の奥の汚れの濃さ
+BODY_COLOR = (0.07, 0.08, 0.10, 1.0)     # マネキンの色
 FLOOR_COLOR = (0.030, 0.038, 0.052, 1)   # 床・背景の色
 ARM_BASE_RADIUS = 0.36                   # アーム根元の太さ
 ARM_TIP_RADIUS = 0.17                    # アーム先端の太さ
+ARM_LENGTH = 12.0                        # 4本のアームの長さ（全部同じ）
 SEGMENT_RATIO = 1.65                     # 節の長さ／半径
 GUN_SCALE = 1.4                         # 先端の砲身の大きさ
 FSTOP = 5.6                              # ボケの強さ（小さいほどボケる）
@@ -44,14 +48,17 @@ RESOLUTION = (1080, 1350)                # SNS向け 4:5
 SAMPLES = 128
 TURNTABLE = False                        # True で120フレームの回転アニメ
 
-# アームの制御点（1ユニット = 10cm。+Zが上、-Yがカメラ側）
+# アームの制御点（1ユニット = 10cm。+Zが上、-Yがカメラ側＝背中側）
+# 長さは ARM_LENGTH に自動で揃えるので、ここは形だけ決めればよい
 ARMS = {
-    "UR": dict(ctrl=[(1.35, .2, 4.1), (1.9, .2, 6.2), (2.3, .2, 9.0), (3.4, -.1, 11.0),
-                     (4.6, -.1, 10.2), (4.9, 0.0, 8.2)], tip="single"),
-    "UL": dict(ctrl=[(-1.35, .2, 4.1), (-1.8, .2, 6.4), (-3.0, .1, 9.2), (-4.2, -.2, 9.8),
-                     (-4.9, -.2, 8.8), (-4.7, -.1, 7.5)], tip="single"),
-    "LR": dict(ctrl=[(1.35, .2, 2.6), (2.2, .1, 2.4), (2.9, -.3, 2.5), (3.3, -1.5, 2.7)], tip="twin"),
-    "LL": dict(ctrl=[(-1.35, .2, 2.6), (-2.2, .1, 2.2), (-2.9, -.3, 2.0), (-3.3, -1.5, 2.1)], tip="twin"),
+    "UR": dict(ctrl=[(1.0, -1.45, 5.4), (1.8, -1.8, 7.4), (2.2, -1.9, 10.0), (3.4, -1.7, 11.8),
+                     (4.6, -1.4, 11.0), (4.5, -1.1, 9.2)], tip="single"),
+    "UL": dict(ctrl=[(-1.0, -1.45, 5.4), (-1.8, -1.8, 7.6), (-2.4, -1.9, 10.2), (-3.6, -1.7, 11.6),
+                     (-4.6, -1.4, 10.6), (-4.5, -1.1, 8.8)], tip="single"),
+    "LR": dict(ctrl=[(1.0, -1.3, 2.9), (2.8, -2.1, 3.8), (4.6, -2.3, 2.8), (6.0, -2.4, 4.4),
+                     (6.4, -2.3, 6.8), (6.2, -2.2, 9.0)], tip="twin"),
+    "LL": dict(ctrl=[(-1.0, -1.3, 2.9), (-2.8, -2.1, 3.6), (-4.6, -2.3, 2.6), (-6.0, -2.4, 4.2),
+                     (-6.4, -2.3, 6.6), (-6.2, -2.2, 8.8)], tip="twin"),
 }
 
 
@@ -224,6 +231,10 @@ def glow_material():
     return m
 
 
+def body_material():
+    return principled("Mannequin", BODY_COLOR, 0.0, 0.55, coat=0.2)
+
+
 def floor_material():
     return principled("Floor", FLOOR_COLOR, 0.0, 0.5)
 
@@ -281,6 +292,13 @@ class Path:
         b = self.B[lo].lerp(self.B[hi], f)
         b = (b - t * b.dot(t)).normalized()
         return p, t, b
+
+
+def fit_length(ctrl):
+    """制御点を根元を中心に拡縮して、アームの長さを ARM_LENGTH に揃える（形はそのまま）"""
+    k = ARM_LENGTH / Path(catmull_path(ctrl)).length
+    base = Vector(ctrl[0])
+    return [tuple(base + (Vector(c) - base) * k) for c in ctrl]
 
 
 def build_arm(name, ctrl, tip, bms):
@@ -363,61 +381,98 @@ def build_tip(kind, M, r_end, bms):
 
 
 # ---------------------------------------------------------------
-# バックパック・ユニットと台座
+# マネキン（背中側が -Y）と、背骨に沿った装備フレーム
 # ---------------------------------------------------------------
-def build_backpack(bms, chassis):
+# 断面の輪郭：(高さz, 半幅a(x), 半奥行b(y))
+TORSO = [(1.2, 1.90, 1.00), (2.2, 1.70, 0.95), (3.0, 1.58, 0.92), (4.0, 1.78, 1.02),
+         (5.0, 2.05, 1.14), (5.8, 2.30, 1.06), (6.4, 2.20, 0.90), (6.7, 1.40, 0.70)]
+
+
+def torso_ab(z):
+    """高さ z での胴の半幅と半奥行（線形補間）"""
+    for (z0, a0, b0), (z1, a1, b1) in zip(TORSO, TORSO[1:]):
+        if z0 <= z <= z1:
+            f = (z - z0) / (z1 - z0)
+            return a0 + (a1 - a0) * f, b0 + (b1 - b0) * f
+    return TORSO[-1][1], TORSO[-1][2]
+
+
+def ellipse_ring(bm, z, a, b, n=40):
+    return [bm.verts.new((a * math.cos(t), b * math.sin(t), z))
+            for t in [i / n * math.tau for i in range(n)]]
+
+
+def bridge(bm, r0, r1):
+    n = len(r0)
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+
+
+def build_mannequin(bm):
+    rings = []
+    for z, a, b in TORSO:
+        rings.append(ellipse_ring(bm, z, a, b))
+    for r0, r1 in zip(rings, rings[1:]):
+        bridge(bm, r0, r1)
+    bm.faces.new(rings[0][::-1])
+    bm.faces.new(rings[-1])
+    add_cyl_m(bm, 0.55, 0.50, 6.6, 7.7, Matrix.Translation((0, 0.05, 0)), n=24)         # 首
+    add_sphere_m(bm, 1.0, Matrix.Translation((0, 0.15, 8.35)) @ Matrix.Diagonal((0.86, 1.0, 1.08, 1.0)),
+                 u=32, v=20)                                                              # 頭
+
+
+def add_band(bm, z, h, t):
+    """胴に巻くハーネスのベルト（高さ h、厚み t の楕円リング）"""
+    a, b = torso_ab(z)
+    o0, o1 = ellipse_ring(bm, z - h / 2, a + t, b + t), ellipse_ring(bm, z + h / 2, a + t, b + t)
+    i0, i1 = ellipse_ring(bm, z - h / 2, a, b), ellipse_ring(bm, z + h / 2, a, b)
+    bridge(bm, o0, o1)
+    bridge(bm, o1, i1)
+    bridge(bm, i0, o0)
+    bridge(bm, i1, i0)
+
+
+def build_spine_rig(bms, chassis, belts):
     white, dark, glow = bms
-    cx, cy, cz = 0.0, 0.2, 3.3
-    # 本体フレーム（大きく面取りするので別メッシュ）
-    add_box_m(chassis, (cx, cy, cz), (2.3, 1.3, 2.9))
-    add_box_m(chassis, (cx, cy + 0.1, cz + 1.62), (1.9, 1.0, 0.36))    # 天板
-    for i in range(5):                                                  # 天板の放熱フィン
-        add_box_m(dark, (cx - 0.7 + i * 0.35, cy + 0.1, cz + 1.84), (0.12, 0.8, 0.10))
-    # 正面の黒いパネルと発光スリット
-    add_box_m(dark, (cx, cy - 0.66, cz), (1.75, 0.10, 2.35))
-    Mc = fmat((1, 0, 0), (0, 0, 1), (0, -1, 0), (cx, cy - 0.72, cz + 0.62))   # 正面向きの円柱用
-    add_cyl_m(white, 0.52, 0.52, 0.0, 0.04, Mc, n=40)                  # 丸いコア：白い縁
-    add_cyl_m(dark, 0.42, 0.42, 0.0, 0.06, Mc, n=40)
-    add_cyl_m(glow, 0.30, 0.30, 0.06, 0.075, Mc, n=40)
-    add_cyl_m(dark, 0.12, 0.12, 0.075, 0.10, Mc, n=24)
-    for i in range(3):
-        z = cz - 0.25 - i * 0.40
-        add_box_m(glow, (cx, cy - 0.725, z), (1.3 - i * 0.25, 0.03, 0.06))
-    for sx in (-1, 1):                                                  # 縦の発光ライン
-        add_box_m(glow, (cx + sx * 0.78, cy - 0.725, cz - 0.1), (0.05, 0.03, 1.7))
-        add_box_m(white, (cx + sx * 0.78, cy - 0.70, cz + 0.95), (0.18, 0.06, 0.5))
-    # 側面のスキッド（白い装甲板）
-    for sx in (-1, 1):
-        add_box_m(chassis, (cx + sx * 1.22, cy - 0.1, cz), (0.16, 1.5, 3.1))
-        add_box_m(dark, (cx + sx * 1.32, cy - 0.1, cz), (0.06, 1.1, 2.4))
-    # アームの付け根のソケット（黒い球＋白い首輪＋発光リング）
-    for (sx, z) in ((1, 4.1), (-1, 4.1), (1, 2.6), (-1, 2.6)):
-        c = (sx * 1.35, 0.2, z)
-        add_sphere_m(dark, 0.62, Matrix.Translation(c), u=20, v=12)
-        add_cyl_m(white, 0.70, 0.70, -0.09, 0.09, fmat((0, 1, 0), (0, 0, 1), (sx, 0, 0), c), n=24)
-        add_cyl_m(glow, 0.66, 0.66, 0.095, 0.115, fmat((0, 1, 0), (0, 0, 1), (sx, 0, 0), c), n=24)
-    # 台座の支柱と円盤
-    add_cyl_m(dark, 0.55, 0.62, 0.30, 1.90, Matrix.Translation((0, 0.2, 0)), n=24)
-    add_cyl_m(white, 2.3, 2.5, 0.0, 0.30, Matrix.Translation((0, 0.2, 0)), n=48)
-    add_cyl_m(glow, 1.95, 1.95, 0.30, 0.33, Matrix.Translation((0, 0.2, 0)), n=48, caps=False)
-
-
-def build_cables(mat):
-    """バックパック下から台座へ垂れる黒いケーブル"""
-    def tube(name, pts, rad):
-        cd = bpy.data.curves.new(name, "CURVE")
-        cd.dimensions = "3D"
-        cd.bevel_depth = rad
-        cd.bevel_resolution = 4
-        sp = cd.splines.new("BEZIER")
-        sp.bezier_points.add(len(pts) - 1)
-        for bp, p in zip(sp.bezier_points, pts):
-            bp.co = p
-            bp.handle_left_type = bp.handle_right_type = "AUTO"
-        cd.materials.append(mat)
-        return link_obj(bpy.data.objects.new(name, cd))
-    tube("CableL", [(-0.9, -0.3, 1.85), (-2.0, -1.0, 1.5), (-2.0, -1.4, 0.35)], 0.07)
-    tube("CableR", [(0.9, -0.3, 1.85), (2.0, -1.0, 1.4), (1.9, -1.5, 0.35)], 0.07)
+    z_lo, z_hi = 1.6, 6.3
+    n = 14
+    # 脊椎に沿った背面のレール（黒）と椎骨ブロック（白）＋棘突起（黒）
+    a0, b0 = torso_ab(3.5)
+    for i in range(n):
+        z = z_lo + (z_hi - z_lo) * i / (n - 1)
+        _, b = torso_ab(z)
+        yv = -b - 0.20
+        w = 0.62 + 0.30 * (1 - i / (n - 1))            # 腰ほど太い椎骨
+        add_box_m(white, (0, yv, z), (w, 0.40, 0.27))
+        add_box_m(dark, (0, yv - 0.26, z), (0.16, 0.18, 0.20))
+        add_box_m(glow, (0, yv - 0.357, z), (0.07, 0.02, 0.06))
+        add_box_m(dark, (0, yv + 0.02, z + 0.17), (w * 0.62, 0.30, 0.06))   # 椎間板
+    for sx in (-1, 1):                                       # 左右のサイドレール
+        pts = [(z_lo + (z_hi - z_lo) * k / 6) for k in range(7)]
+        for za, zb in zip(pts, pts[1:]):
+            zm = (za + zb) / 2
+            _, b = torso_ab(zm)
+            add_box_m(dark, (sx * 0.68, -b - 0.12, zm), (0.09, 0.26, zb - za + 0.02))
+    # ハーネスのベルト（胸・腰）と発光ライン
+    for z in (5.4, 2.9):
+        add_band(belts, z, 0.55, 0.06)
+    # ハブ：椎骨に固定した板と左右のソケット
+    for z in (5.4, 2.9):
+        _, b = torso_ab(z)
+        yh = -b - 0.34
+        add_box_m(chassis, (0, yh, z), (2.5, 0.30, 1.05))
+        add_box_m(glow, (0, yh - 0.17, z), (1.05, 0.03, 0.07))
+        for sx in (-1, 1):
+            c = (sx * 1.0, yh - 0.12, z)
+            add_sphere_m(dark, 0.52, Matrix.Translation(c), u=20, v=12)
+            M = fmat((0, 1, 0), (0, 0, 1), (sx, 0, 0), c)
+            add_cyl_m(white, 0.60, 0.60, -0.08, 0.08, M, n=24)
+            add_cyl_m(glow, 0.56, 0.56, 0.085, 0.105, M, n=24)
+    # 台座：胸像の下の短い支柱と円盤
+    add_cyl_m(dark, 1.25, 1.35, 0.30, 1.20, Matrix.Translation((0, 0.0, 0)), n=40)
+    add_cyl_m(white, 3.0, 3.2, 0.0, 0.30, Matrix.Translation((0, 0.0, 0)), n=56)
+    add_cyl_m(glow, 2.6, 2.6, 0.30, 0.33, Matrix.Translation((0, 0.0, 0)), n=56, caps=False)
 
 
 # ---------------------------------------------------------------
@@ -465,10 +520,10 @@ def build_lights_camera(target_loc):
         return lo
 
     t = Vector(target_loc)
-    area("Key", t + Vector((-9.0, -10.0, 8.0)), 3500, 5.0, (1.0, 0.98, 0.96))
+    area("Key", t + Vector((-9.0, -11.0, 9.0)), 4500, 5.0, (1.0, 0.98, 0.96))
     area("TopStrip", t + Vector((0.0, -2.0, 11.0)), 1800, 14.0, (0.92, 0.96, 1.0), size_y=0.6)
-    area("RimR", t + Vector((11.0, 5.0, 2.0)), 3000, 0.8, (0.7, 0.88, 1.0), size_y=12.0)
-    area("RimL", t + Vector((-11.0, 5.0, 2.0)), 2400, 0.8, (0.7, 0.88, 1.0), size_y=12.0)
+    area("RimR", t + Vector((11.0, 6.0, 2.0)), 3600, 0.8, (0.7, 0.88, 1.0), size_y=12.0)
+    area("RimL", t + Vector((-11.0, 6.0, 2.0)), 3000, 0.8, (0.7, 0.88, 1.0), size_y=12.0)
     area("Fill", t + Vector((5.0, -12.0, 1.0)), 700, 8.0)
 
     target = link_obj(bpy.data.objects.new("CamTarget", None))
@@ -479,7 +534,7 @@ def build_lights_camera(target_loc):
     cd.dof.focus_object = target
     cd.dof.aperture_fstop = FSTOP
     cam = link_obj(bpy.data.objects.new("Camera", cd))
-    cam.location = t + Vector((-4.0, -37.0, 2.0))
+    cam.location = t + Vector((-6.0, -48.0, 1.5))
     tcn = cam.constraints.new("TRACK_TO")
     tcn.target = target
     tcn.track_axis = "TRACK_NEGATIVE_Z"
@@ -527,18 +582,21 @@ def setup_render():
 def main():
     clear_scene()
     m_white, m_dark, m_glow = armor_material(), dark_material(), glow_material()
-    bw, bd, bg, bc = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
+    bw, bd, bg, bc, bb, bt = (bmesh.new() for _ in range(6))
     bms = (bw, bd, bg)
-    build_backpack(bms, bc)
+    build_mannequin(bb)
+    build_spine_rig(bms, bc, bt)
     for name, a in ARMS.items():
-        build_arm(name, a["ctrl"], a["tip"], bms)
+        build_arm(name, fit_length(a["ctrl"]), a["tip"], bms)
     make_obj("ArmorWhite", bw, m_white, bevel=0.012)
     make_obj("DarkMetal", bd, m_dark, bevel=0.010)
     make_obj("GlowParts", bg, m_glow)
     make_obj("Chassis", bc, m_white, bevel=0.07, segments=4)
+    make_obj("Mannequin", bb, body_material())
+    make_obj("Belts", bt, m_dark, bevel=0.012)
     build_stage()
     bpy.context.view_layer.update()
-    build_lights_camera((0.0, -0.2, 5.4))
+    build_lights_camera((0.0, -0.8, 6.9))
     setup_render()
 
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
