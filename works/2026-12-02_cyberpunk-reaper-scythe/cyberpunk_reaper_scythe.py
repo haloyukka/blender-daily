@@ -26,21 +26,24 @@ from mathutils import Vector, Matrix
 # ---------------------------------------------------------------
 # パラメータ（毎日いじる用）
 # ---------------------------------------------------------------
-STEEL_COLOR = (0.42, 0.46, 0.56, 1.0)    # 刃・金具の金属色（青みの銀）
+STEEL_COLOR = (0.34, 0.37, 0.46, 1.0)    # 刃・金具の金属色（青みの銀）
 STEEL_ROUGH = 0.2                        # 金属の粗さ
 DARK_COLOR = (0.035, 0.04, 0.058, 1.0)   # 暗い金属（柄の芯など）
 PANEL_COLOR = (0.03, 0.02, 0.07, 1.0)    # 外装パネル（深い紺紫）
 GRIP_COLOR = (0.012, 0.014, 0.022, 1)    # グリップ（ゴム）
-GLOW_A = (1.0, 0.05, 0.48, 1.0)          # 発光色A（マゼンタ：刃先・ハブ）
+GLOW_A = (1.0, 0.03, 0.26, 1.0)          # 発光色A（赤みのマゼンタ：刃先・ハブ）
 GLOW_B = (0.03, 0.75, 1.0, 1.0)          # 発光色B（シアン：柄・点線）
-GLOW_STRENGTH = 6.0                      # 発光の強さ（上げすぎると白く飛ぶ）
+GLOW_STRENGTH = 6.5                      # 発光の強さ（上げすぎると白く飛ぶ）
 CAVITY = 0.65                            # 溝の奥の汚れの濃さ
 BRUSH_STRENGTH = 0.08                    # ヘアラインの凹凸の強さ
 HEX_SCALE = 10.0                         # 外装の六角セルの細かさ
-BLADE_LEN = 9.6                          # 刃の長さ（中心線の弧長）
-BLADE_W = 1.75                           # 刃の根元の幅
-CURL_START = 0.06                        # 刃の曲がり（根元の曲率）
-CURL_END = 0.52                          # 刃の曲がり（先端の曲率。大きいほど先端が内側へ巻く）
+BLADE_LEN = 12.5                         # 刃の長さ（中心線の弧長）
+BLADE_W = 3.2                            # 刃の根元の幅
+CURL_START = 0.04                        # 刃の曲がり（根元の曲率）
+CURL_END = 0.46                          # 刃の曲がり（先端の曲率。大きいほど先端が内側へ巻く）
+SERRATION = 0.30                         # 刃先のギザギザの深さ（刃幅に対する割合。0で滑らか）
+TEETH = 9                                # ギザギザの数
+SPIKE_LEN = 1.4                          # 背のトゲの長さ
 BLADE_SIDE = -1                          # 刃が伸びる側（-1: 左, 1: 右）
 FRAGMENTS = 34                           # 刃先から散るキューブの数
 ANGLE = -24.0                            # 床の上での向き（度）
@@ -417,7 +420,15 @@ def hscale(t):
 
 
 def blade_width(t):
-    return BLADE_W * max(0.0, 1.0 - t ** 1.5) ** 0.85
+    heel = 0.55 + 0.45 * min(1.0, t / 0.2) ** 0.7        # 根元は細く、すぐ広がる
+    return BLADE_W * heel * max(0.0, 1.0 - t ** 1.5) ** 0.85
+
+
+def serr(t):
+    """刃先のギザギザ：ゆっくり引っ込んで、先端側でストンと戻る（歯が先端向きに尖る）"""
+    if t < 0.14 or t > 0.97:
+        return 0.0
+    return SERRATION * (1.0 - (t * TEETH) % 1.0) * (1.0 - t) ** 0.4
 
 
 def frame(t):
@@ -435,12 +446,14 @@ def bpos(t, u, lift=0.0, top=True):
     """刃の表面上の点。top=True が見せる面（-Y）"""
     x, z, n, W, _ = frame(t)
     lat = W * (BLADE_A - u)
+    if u > 0.7:
+        lat += W * serr(t) * ((u - 0.7) / 0.3) ** 2
     h = hprof(u) * hscale(t) + lift
     return (x + n[0] * lat, -h if top else h, z + n[1] * lat)
 
 
 def build_blade(root, M):
-    N = 180
+    N = 420
     bm = bmesh.new()
     mcount = len(U_TAB)
     top = [[bm.verts.new(bpos(i / N, u)) for u in U_TAB] for i in range(N + 1)]
@@ -493,6 +506,38 @@ def strip(root, name, mat, t0, t1, u_a=None, u_b=None, uc=None, hw=0.03, lift=0.
     return make_obj(name, bm, mat, root, smooth=False)
 
 
+def build_spikes(root, M):
+    """背に並ぶ反ったトゲと、根元の内側に突き出る大きなかぎ爪"""
+    bm = bmesh.new()
+    t = 0.09
+    while t < 0.82:
+        x, z, n, W, th = frame(t)
+        tang = (BLADE_SIDE * math.cos(th), -math.sin(th))
+        bx, bz = x + n[0] * W * BLADE_A, z + n[1] * W * BLADE_A
+        s = SPIKE_LEN * (0.2 + 0.8 * (1.0 - t) ** 0.9)
+        a = (bx - n[0] * 0.08 - tang[0] * 0.3 * s, bz - n[1] * 0.08 - tang[1] * 0.3 * s)
+        b = (bx - n[0] * 0.08 + tang[0] * 0.3 * s, bz - n[1] * 0.08 + tang[1] * 0.3 * s)
+        apex = (bx + n[0] * 1.0 * s + tang[0] * 0.95 * s, bz + n[1] * 1.0 * s + tang[1] * 0.95 * s)
+        add_prism(bm, [a, b, apex], -0.085, 0.085)
+        t += 0.95 * s / BLADE_LEN + 0.01
+    make_obj("Spikes", bm, M["chrome"], root, bevel=0.012)
+    # かぎ爪（内側の根元）
+    p1 = bpos(0.10, 1.0)
+    p2 = bpos(0.27, 1.0)
+    x, z, n, W, th = frame(0.18)
+    tang = (BLADE_SIDE * math.cos(th), -math.sin(th))
+    mx, mz = (p1[0] + p2[0]) / 2, (p1[2] + p2[2]) / 2
+    apex = (mx - n[0] * 2.4 + tang[0] * 0.9, mz - n[1] * 2.4 + tang[1] * 0.9)
+    bm = bmesh.new()
+    add_prism(bm, [(p1[0] - n[0] * 0.05, p1[2] - n[1] * 0.05), (p2[0] - n[0] * 0.05, p2[2] - n[1] * 0.05), apex], -0.11, 0.11)
+    make_obj("Claw", bm, M["chrome"], root, bevel=0.015)
+    strip_claw = bmesh.new()
+    q1 = (p1[0] * 0.55 + apex[0] * 0.45, p1[2] * 0.55 + apex[1] * 0.45)
+    q2 = (p2[0] * 0.55 + apex[0] * 0.45, p2[2] * 0.55 + apex[1] * 0.45)
+    add_prism(strip_claw, [(p1[0], p1[2]), apex, (p1[0] + (p2[0] - p1[0]) * 0.07, p1[2] + (p2[2] - p1[2]) * 0.07)], -0.125, -0.10)
+    make_obj("ClawGlow", strip_claw, M["glowA"], root, smooth=False)
+
+
 def build_blade_lights(root, M):
     # 刃先に沿ったマゼンタの光
     strip(root, "EdgeGlow", M["glowA"], 0.04, 0.97, u_a=0.855, u_b=0.935)
@@ -505,6 +550,9 @@ def build_blade_lights(root, M):
         t += ln + 0.026
         k += 1
     strip(root, "Line", M["glowB"], 0.10, 0.80, uc=0.40, hw=0.012)
+    # 赤い亀裂のような光（途切れ途切れ）
+    for k, (a, b) in enumerate(((0.18, 0.26), (0.30, 0.335), (0.40, 0.53), (0.58, 0.615), (0.66, 0.73))):
+        strip(root, "Crack%d" % k, M["glowA"], a, b, uc=0.285, hw=0.02, lift=0.01)
     strip(root, "Line2", M["glowB"], 0.16, 0.46, uc=0.69, hw=0.010)
     # 刃先寄りの目盛り（定規のようなティック）
     t = 0.14
@@ -683,6 +731,7 @@ def build_scythe():
     }
     build_blade(root, M)
     build_blade_lights(root, M)
+    build_spikes(root, M)
     build_hub(root, M)
     build_brace(root, M)
     build_shaft(root, M)
@@ -753,7 +802,7 @@ def build_lights_camera(target_loc, span):
     cd.dof.focus_object = target
     cd.dof.aperture_fstop = FSTOP
     cam = link_obj(bpy.data.objects.new("Camera", cd))
-    cam.location = t + Vector((0.0, -0.38, 0.925)) * (span * 1.97)
+    cam.location = t + Vector((0.0, -0.38, 0.925)) * (span * 1.9)
     tcn = cam.constraints.new("TRACK_TO")
     tcn.target = target
     tcn.track_axis = "TRACK_NEGATIVE_Z"
