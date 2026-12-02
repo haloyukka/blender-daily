@@ -11,8 +11,8 @@ Blender制作日記 2026-12-02 : サイバネティックなナイフ (Cyberneti
   - 金×銀のメカニカルなフォルダーナイフ（架空のSF風。既存の製品の再現ではない）
   - 刃は「先端ほど背の側へ反る中心線」に沿って、幅広の腹と研ぎの面を組んだメッシュ。刃先の研ぎ面は金メッキ、
     背には金のプレート（スリットとネオン入り）、研ぎ面にシアンの点線
-  - ハンドルは「金のフレーム」＋「銀と紺のパネル」。真ん中は窓にして、金のコイルバネ・ギア・
-    ネオンのラインが見える。ピボットは金のリングとシアンのネオンリング、柄尻は六角
+  - ハンドルは、大きな丸い穴（銀のベゼル・金の縁・ネオンリング・ネジ4本）を持つ頭と、斜めのスリットが並ぶ細いグリップ。
+    金のレールの内側に、紺のパネルと銀の斜めリブ、スリットの底はネオン（シアン／マゼンタ）が光る
   - 暗いホリゾントの床に、ナイフの設計図（アウトライン・側面図・寸法線）をネオンの細線で描く
   Blender 4.x / 5.x 対応
 """
@@ -30,7 +30,7 @@ from mathutils import Vector, Matrix
 BLADE_COLOR = (0.74, 0.76, 0.82, 1.0)    # 刃の鏡面スチール（わずかに青い銀）
 BLADE_ROUGH = 0.14                       # 刃の粗さ（小さいほど鏡）
 SILVER_COLOR = (0.62, 0.64, 0.70, 1.0)   # パネル・金具の銀
-GOLD_COLOR = (1.0, 0.7, 0.2, 1.0)       # 金（フレーム・バネ・刃先の象嵌）
+GOLD_COLOR = (1.0, 0.7, 0.2, 1.0)       # 金（フレーム・リング・刃先・背のプレート）
 GOLD_ROUGH = 0.16                        # 金の粗さ
 DARK_COLOR = (0.02, 0.022, 0.03, 1.0)    # 暗い金属（ライナー・窓の奥）
 PANEL_COLOR = (0.025, 0.03, 0.09, 1.0)   # 外装パネル（深い紺）
@@ -44,8 +44,6 @@ BLADE_LEN = 13.6                         # 刃の長さ（中心線の弧長。�
 BLADE_CURVE = 30.0                       # 刃の反り（度。先端が背の側へ曲がる角度）
 BLADE_W0 = 4.4                           # 刃の根元の幅
 BLADE_BELLY = 0.12                       # 刃のふくらみ（刃先の腹の張り出し）
-SPRING_TURNS = 12                        # 窓の中のコイルバネの巻き数
-GEAR_TEETH = 14                          # 窓の中のギアの歯数
 BLUEPRINT_STRENGTH = 2.2                 # 床の設計図の光の強さ（0で消す）
 SPARKLES = 34                            # 宙に浮かぶ光の粒の数（0で消す）
 ANGLE = -50.0                            # 床の上での向き（度）
@@ -58,7 +56,8 @@ SAMPLES = 128
 TURNTABLE = False                        # True で120フレームの回転アニメ
 
 # 寸法（1ユニット = 10cm）。ローカル座標：ナイフはXZ平面、+X が柄尻、-X が刃先、-Y が見せる面
-BL_X0 = 1.4                              # 刃の茎（ハンドルの中に隠れる部分）のX
+BL_X0 = 1.2                              # 刃の茎（ハンドルの中に隠れる部分）のX
+HOLE_R = 1.25                            # 丸い穴の半径
 Y_FRONT = -0.46                          # ハンドル前面のY
 
 CURVE = None
@@ -630,17 +629,50 @@ def build_blade_inlays(root, M):
 # ---------------------------------------------------------------
 # ハンドル：金のフレーム＋銀と紺のパネル＋窓の中の機構
 # ---------------------------------------------------------------
+HOLE_C = (2.6, 0.0)          # 丸い穴（フィンガーホール）の中心
 HANDLE_KEYS = [
-    (-0.9, 1.8), (0.5, 2.15), (2.3, 2.1), (4.2, 1.75), (5.8, 1.55), (7.4, 1.75), (9.2, 1.95),
-    (10.9, 1.75), (12.0, 1.2), (12.55, 0.3), (12.45, -0.7), (11.8, -1.45), (10.6, -1.95),
-    (9.4, -1.55), (8.3, -1.95), (7.1, -1.6), (5.7, -1.65), (4.1, -1.85), (2.5, -2.4),
-    (0.9, -2.45), (-0.5, -2.1), (-1.2, -1.0), (-1.3, 0.4),
+    # 頭（穴のまわりの丸い膨らみ）→ 下辺（くびれ）→ 柄尻 → 上辺（ほぼ直線）
+    (2.2, 2.52), (0.96, 1.95), (0.20, 0.87), (0.09, -0.44), (0.65, -1.64), (1.73, -2.40),
+    (3.2, -2.55), (4.6, -2.2), (6.0, -1.8), (7.5, -1.45), (9.0, -1.25), (10.4, -1.3),
+    (11.5, -1.2), (12.25, -0.8), (12.6, -0.1), (12.5, 0.7), (11.9, 1.2),
+    (10.4, 1.45), (8.6, 1.65), (6.8, 1.9), (5.0, 2.25), (3.6, 2.5),
 ]
-N_OUT = 96
+N_OUT = 112
+SLANT = 0.55                 # スリットの傾き（x + SLANT*z = 一定 の線に沿う）
+RIB_LO, RIB_W, RIB_STEP, RIBS = 6.45, 0.5, 1.05, 4
 
 
 def handle_outline():
     return resample(catmull(HANDLE_KEYS, 12), N_OUT)
+
+
+def make_cutter(root):
+    """丸い穴を開けるための円柱（レンダリングには写らない）"""
+    bm = bmesh.new()
+    add_cyl(bm, HOLE_C[0], HOLE_C[1], HOLE_R, -1.5, 1.5, 64)
+    me = bpy.data.meshes.new("HoleCutter")
+    bm.to_mesh(me)
+    bm.free()
+    ob = link_obj(bpy.data.objects.new("HoleCutter", me))
+    ob.parent = root
+    ob.hide_render = True
+    ob.display_type = "WIRE"
+    return ob
+
+
+def punch(ob, cutter):
+    """ブーリアンで穴を開ける（面取りより先に評価する）"""
+    md = ob.modifiers.new("Hole", "BOOLEAN")
+    md.operation = "DIFFERENCE"
+    md.object = cutter
+    md.solver = "EXACT"
+    ob.modifiers.move(len(ob.modifiers) - 1, 0)
+
+
+def strip_poly(poly, lo, hi):
+    """x + SLANT*z が lo〜hi の帯だけ切り出す"""
+    q = clip_poly(poly, 1.0, SLANT, -lo)
+    return clip_poly(q, -1.0, -SLANT, hi) if len(q) >= 3 else []
 
 
 def build_handle(root, M):
@@ -648,150 +680,116 @@ def build_handle(root, M):
     frame_in = offset_poly(outer, 0.42)
     liner = offset_poly(outer, 0.30)
     panel_in = offset_poly(outer, 0.47)
+    cut = make_cutter(root)
 
-    # 奥のプレート／ライナー
+    # 奥のプレート／ライナー（穴あき）
     bm = bmesh.new()
     add_prism(bm, outer, 0.18, 0.44)
-    make_obj("BackPlate", bm, M["dark"], root, bevel=0.03)
+    punch(make_obj("BackPlate", bm, M["dark"], root, bevel=0.03), cut)
     bm = bmesh.new()
     add_prism(bm, liner, -0.18, 0.18)
-    make_obj("Liner", bm, M["dark"], root)
+    punch(make_obj("Liner", bm, M["dark"], root), cut)
 
-    # 金のフレーム（窓を囲む縁）
+    # 金のフレーム（上下のレールと縁）
     bm = bmesh.new()
     add_ring(bm, outer, frame_in, Y_FRONT, -0.18)
     make_obj("Frame", bm, M["gold"], root, bevel=0.035, segments=3)
 
-    # 窓の奥のくぼみ（さらに暗く）
+    # スリットの底：暗いくぼみ＋ネオンの光（シアン／マゼンタを交互に）
     bm = bmesh.new()
     add_prism(bm, offset_poly(outer, 0.44), -0.215, -0.18)
-    make_obj("Pocket", bm, M["black"], root)
+    punch(make_obj("Pocket", bm, M["black"], root), cut)
+    bmA, bmB = bmesh.new(), bmesh.new()
+    gaps = [(5.9, RIB_LO)] + [(RIB_LO + RIB_W + RIB_STEP * k, RIB_LO + RIB_STEP * (k + 1)) for k in range(RIBS)]
+    for k, (lo, hi) in enumerate(gaps):
+        sp = strip_poly(panel_in, lo, hi)
+        if len(sp) >= 3:
+            add_prism(bmA if k % 2 == 0 else bmB, sp, -0.235, -0.205)
+    make_obj("SlotGlowA", bmA, M["slotB"], root)
+    make_obj("SlotGlowB", bmB, M["slotA"], root)
 
-    # パネルA（ピボット側・銀）／パネルB（柄尻側・紺）。斜めに切る
-    pa = clip_poly(panel_in, -1.0, -0.18, 3.0)
+    # 頭のパネル（紺・穴あき）
+    pa = clip_poly(panel_in, -1.0, -SLANT, 5.9)
     bm = bmesh.new()
     add_prism(bm, pa, -0.42, -0.18)
-    make_obj("PanelA", bm, M["silver"], root, bevel=0.03, segments=2)
-    pb = clip_poly(panel_in, 1.0, -0.12, -8.5)
-    bm = bmesh.new()
-    add_prism(bm, pb, -0.42, -0.18)
-    make_obj("PanelB", bm, M["panel"], root, bevel=0.03, segments=2)
+    punch(make_obj("PanelHead", bm, M["panel"], root, bevel=0.03, segments=2), cut)
 
-    # ネオンの帯
+    # 斜めのリブ（銀）
     bm = bmesh.new()
-    zs = (-1.85, 1.65)
-    add_bar(bm, (2.72 - 0.18 * zs[0], zs[0]), (2.72 - 0.18 * zs[1], zs[1]), 0.04, -0.445, -0.41)
-    add_bar(bm, (1.4, 1.35), (2.05, 1.35), 0.025, -0.445, -0.41)
-    add_bar(bm, (1.4, 1.1), (1.85, 1.1), 0.025, -0.445, -0.41)
-    make_obj("NeonA", bm, M["glowB"], root)
-    bm = bmesh.new()
-    add_bar(bm, (8.78 + 0.12 * -1.75, -1.75), (8.78 + 0.12 * 1.55, 1.55), 0.04, -0.445, -0.41)
-    make_obj("NeonB", bm, M["glowA"], root)
+    for k in range(RIBS):
+        lo = RIB_LO + RIB_STEP * k
+        rp = strip_poly(panel_in, lo, lo + RIB_W)
+        if len(rp) >= 3:
+            add_prism(bm, rp, -0.40, -0.18)
+    make_obj("Ribs", bm, M["silver"], root, bevel=0.03, segments=2)
 
-    # 柄尻パネルのリブ（金）
+    # 柄尻のパネル（紺）
+    end_lo = RIB_LO + RIB_STEP * RIBS + 0.0
+    pe = clip_poly(panel_in, 1.0, SLANT, -end_lo)
     bm = bmesh.new()
-    for i in range(4):
-        x = 9.0 + i * 0.28
-        add_bar(bm, (x - 0.1, -1.0), (x + 0.1, 1.0), 0.05, -0.47, -0.41)
-    make_obj("Ribs", bm, M["gold"], root, bevel=0.012)
+    add_prism(bm, pe, -0.42, -0.18)
+    make_obj("PanelEnd", bm, M["panel"], root, bevel=0.03, segments=2)
 
-    # フレームのボルト
+    # ネオンの細線（頭のパネルの縁・柄尻パネルの縁）
+    bm = bmesh.new()
+    zs = (-1.7, 1.9)
+    add_bar(bm, (5.68 - SLANT * zs[0], zs[0]), (5.68 - SLANT * zs[1], zs[1]), 0.035, -0.445, -0.41)
+    make_obj("NeonHead", bm, M["glowB"], root)
+    bm = bmesh.new()
+    zs = (-1.0, 1.2)
+    add_bar(bm, (end_lo + 0.22 - SLANT * zs[0], zs[0]), (end_lo + 0.22 - SLANT * zs[1], zs[1]), 0.03, -0.445, -0.41)
+    make_obj("NeonEnd", bm, M["glowA"], root)
+
+    # レールのボルト
     bm = bmesh.new()
     mid = offset_poly(outer, 0.21)
-    for idx in (3, 8, 13, 19, 25, 34, 42, 52, 60, 70, 79, 88):
-        add_bolt(bm, mid[idx][0], mid[idx][1], Y_FRONT, 0.075, 0.05)
-    make_obj("FrameBolts", bm, M["silver"], root, bevel=0.01)
+    for tx, sg in ((7.7, 1), (9.9, 1), (8.3, -1), (10.3, -1)):
+        i = min(range(len(mid)), key=lambda j: abs(mid[j][0] - tx) + (0 if (mid[j][1] > 0) == (sg > 0) else 99))
+        add_bolt(bm, mid[i][0], mid[i][1], Y_FRONT, 0.08, 0.05)
+    make_obj("RailBolts", bm, M["silver"], root, bevel=0.01)
+
+    # 柄尻の小さな金のピン＋ネオンリング
+    ex, ez = 11.8, 0.1
+    bm = bmesh.new()
+    add_cyl(bm, ex, ez, 0.2, -0.52, -0.40, 24)
+    make_obj("EndPin", bm, M["gold"], root, bevel=0.02)
+    bm = bmesh.new()
+    add_ring(bm, arc(ex, ez, 0.34, 0, 360, 32)[:-1], arc(ex, ez, 0.28, 0, 360, 32)[:-1], -0.445, -0.41)
+    make_obj("EndNeon", bm, M["glowA"], root)
 
 
-def build_pivot(root, M):
-    """ピボット：金のリング・銀の円盤・シアンのネオンリング・金のキャップ"""
-    ring_o = arc(0, 0, 1.05, 0, 360, 48)[:-1]
-    ring_i = arc(0, 0, 0.80, 0, 360, 48)[:-1]
+def build_bezel(root, M):
+    """丸い穴のリング：銀のベゼル・金の縁・シアンのネオンリング・4本のネジ"""
+    cx, cz = HOLE_C
     bm = bmesh.new()
-    add_ring(bm, ring_o, ring_i, -0.64, -0.42)
-    make_obj("PivotRing", bm, M["gold"], root, bevel=0.03, segments=3)
+    add_ring(bm, arc(cx, cz, 1.85, 0, 360, 72)[:-1], arc(cx, cz, HOLE_R, 0, 360, 72)[:-1], -0.56, -0.40)
+    make_obj("BezelRing", bm, M["silver"], root, bevel=0.03, segments=3)
     bm = bmesh.new()
-    add_cyl(bm, 0, 0, 0.80, -0.56, -0.42, 48)
-    make_obj("PivotDisc", bm, M["silver"], root, bevel=0.02)
+    add_ring(bm, arc(cx, cz, HOLE_R + 0.14, 0, 360, 72)[:-1], arc(cx, cz, HOLE_R, 0, 360, 72)[:-1], -0.62, -0.40)
+    make_obj("BezelLip", bm, M["gold"], root, bevel=0.025, segments=3)
     bm = bmesh.new()
-    add_ring(bm, arc(0, 0, 0.64, 0, 360, 48)[:-1], arc(0, 0, 0.55, 0, 360, 48)[:-1], -0.585, -0.54)
-    make_obj("PivotNeon", bm, M["glowB"], root)
+    add_ring(bm, arc(cx, cz, 2.02, 0, 360, 72)[:-1], arc(cx, cz, 1.86, 0, 360, 72)[:-1], -0.50, -0.40)
+    make_obj("BezelOuter", bm, M["gold"], root, bevel=0.02, segments=2)
     bm = bmesh.new()
-    add_cyl(bm, 0, 0, 0.40, -0.72, -0.54, 36)
-    make_obj("PivotCap", bm, M["gold"], root, bevel=0.025, segments=3)
+    add_ring(bm, arc(cx, cz, 1.60, 0, 360, 72)[:-1], arc(cx, cz, 1.52, 0, 360, 72)[:-1], -0.585, -0.55)
+    make_obj("BezelNeon", bm, M["glowB"], root)
     bm = bmesh.new()
-    add_prism(bm, hex_poly(0, 0, 0.19, 0), -0.725, -0.69)
-    make_obj("PivotSocket", bm, M["black"], root)
-    # 目盛り（リングの外周に小さな刻み）
-    bm = bmesh.new()
-    for i in range(24):
-        a = math.tau * i / 24
-        c, s = math.cos(a), math.sin(a)
-        add_bar(bm, (0.86 * c, 0.86 * s), (0.96 * c, 0.96 * s), 0.018, -0.655, -0.62)
-    make_obj("PivotTicks", bm, M["black"], root)
-
-
-def build_mechanism(root, M):
-    """窓の中：金のコイルバネ・ガイドロッド・ギア・ロックバー・ネオンの発光バー"""
-    cz, cy = -0.28, -0.31
-    tube("Spring", helix(4.15, 7.55, cy, cz, 0.33, SPRING_TURNS), 0.065, M["gold"], root)
-    bm = bmesh.new()
-    add_cyl_axis(bm, Vector((3.7, cy, cz)), Vector((8.0, cy, cz)), 0.085, 16)
-    add_cyl_axis(bm, Vector((3.95, cy, cz)), Vector((4.25, cy, cz)), 0.42, 24)
-    add_cyl_axis(bm, Vector((7.45, cy, cz)), Vector((7.75, cy, cz)), 0.42, 24)
-    make_obj("SpringHardware", bm, M["silver"], root, bevel=0.02)
-
-    bm = bmesh.new()
-    add_prism(bm, gear_poly(5.0, 0.62, 0.52, 0.42, GEAR_TEETH), -0.34, -0.22)
-    add_prism(bm, gear_poly(6.15, 0.74, 0.32, 0.25, max(6, GEAR_TEETH // 2)), -0.34, -0.22)
-    make_obj("Gears", bm, M["silver"], root, bevel=0.012)
-    bm = bmesh.new()
-    add_ring(bm, arc(5.0, 0.62, 0.30, 0, 360, 32)[:-1], arc(5.0, 0.62, 0.20, 0, 360, 32)[:-1], -0.355, -0.33)
-    add_ring(bm, arc(6.15, 0.74, 0.17, 0, 360, 24)[:-1], arc(6.15, 0.74, 0.10, 0, 360, 24)[:-1], -0.355, -0.33)
-    make_obj("GearNeon", bm, M["glowA"], root)
-    bm = bmesh.new()
-    add_cyl(bm, 5.0, 0.62, 0.10, -0.40, -0.33, 16)
-    add_cyl(bm, 6.15, 0.74, 0.06, -0.38, -0.33, 12)
-    make_obj("GearHubs", bm, M["gold"], root)
-
-    bm = bmesh.new()
-    add_box(bm, 4.1, 7.3, -0.34, -0.22, -1.08, -0.84)
-    make_obj("LockBar", bm, M["dark"], root, bevel=0.025)
-    bm = bmesh.new()
-    for x in (4.4, 5.7, 7.0):
-        add_bolt(bm, x, -0.96, -0.34, 0.06, 0.05)
-    make_obj("LockBolts", bm, M["gold"], root)
-    bm = bmesh.new()
-    add_box(bm, 3.9, 8.0, -0.235, -0.205, 0.99, 1.08)
-    add_box(bm, 3.9, 8.0, -0.235, -0.205, -1.17, -1.12)
-    make_obj("WindowNeon", bm, M["glowB"], root)
-
-
-def build_pommel(root, M):
-    cx = 11.15
-    bm = bmesh.new()
-    add_ring(bm, hex_poly(cx, 0, 0.92), hex_poly(cx, 0, 0.74), -0.60, -0.40)
-    make_obj("PommelFrame", bm, M["gold"], root, bevel=0.03, segments=2)
-    bm = bmesh.new()
-    add_prism(bm, hex_poly(cx, 0, 0.74), -0.54, -0.40)
-    make_obj("PommelFace", bm, M["panel"], root, bevel=0.02)
-    bm = bmesh.new()
-    add_ring(bm, hex_poly(cx, 0, 0.55), hex_poly(cx, 0, 0.48), -0.565, -0.52)
-    make_obj("PommelNeon", bm, M["glowA"], root)
-    bm = bmesh.new()
-    add_cyl(bm, cx, 0, 0.17, -0.62, -0.54, 24)
-    make_obj("PommelHole", bm, M["gold"], root, bevel=0.015)
+    for k in range(4):
+        a = math.radians(45 + 90 * k)
+        add_bolt(bm, cx + 1.70 * math.cos(a), cz + 1.70 * math.sin(a), -0.56, 0.09, 0.05)
+    make_obj("BezelScrews", bm, M["gold"], root, bevel=0.01)
 
 
 def build_thumb_stud(root, M):
+    sx, sz = -0.75, 1.25
     bm = bmesh.new()
-    add_cyl(bm, -2.35, 1.0, 0.34, -0.5, -0.12, 32)
+    add_cyl(bm, sx, sz, 0.34, -0.5, -0.12, 32)
     make_obj("StudRing", bm, M["dark"], root, bevel=0.04, segments=3)
     bm = bmesh.new()
-    add_cyl(bm, -2.35, 1.0, 0.2, -0.53, -0.45, 24)
+    add_cyl(bm, sx, sz, 0.2, -0.53, -0.45, 24)
     make_obj("StudTop", bm, M["gold"], root, bevel=0.02)
     bm = bmesh.new()
-    add_ring(bm, arc(-2.35, 1.0, 0.27, 0, 360, 24)[:-1], arc(-2.35, 1.0, 0.23, 0, 360, 24)[:-1], -0.505, -0.47)
+    add_ring(bm, arc(sx, sz, 0.27, 0, 360, 24)[:-1], arc(sx, sz, 0.23, 0, 360, 24)[:-1], -0.505, -0.47)
     make_obj("StudNeon", bm, M["glowB"], root)
 
 
@@ -815,13 +813,13 @@ def build_knife():
         "panel": panel_material(),
         "glowA": glow_material("GlowA", GLOW_A),
         "glowB": glow_material("GlowB", GLOW_B),
+        "slotA": glow_material("SlotA", GLOW_A, 1.6),
+        "slotB": glow_material("SlotB", GLOW_B, 1.6),
     }
     build_blade(root, M)
     build_blade_inlays(root, M)
     build_handle(root, M)
-    build_pivot(root, M)
-    build_mechanism(root, M)
-    build_pommel(root, M)
+    build_bezel(root, M)
     build_thumb_stud(root, M)
     # 見せる面（-Y）を上にして床に寝かせる。奥のプレートの面が床に着く高さ
     root.rotation_euler = (math.radians(-90), 0, math.radians(ANGLE))
@@ -865,6 +863,7 @@ def build_blueprint(center, span):
     # 大きな輪郭（左下）：ナイフと同じ向き
     for poly in (blade, handle):
         draw(poly, cx - 4.4 * u, cy - 3.8 * u, ANGLE, 0.52 * u)
+    draw(arc(HOLE_C[0], HOLE_C[1], HOLE_R, 0, 360, 40)[:-1], cx - 4.4 * u, cy - 3.8 * u, ANGLE, 0.52 * u)
     # 側面図（右上に2つ）：Zを薄くつぶした輪郭
     for k, oy in enumerate((6.6, 4.2)):
         for poly in (blade, handle):
