@@ -20,8 +20,9 @@ import bpy
 import bmesh
 import math
 import os
+import random
 import sys
-from mathutils import Vector, Matrix, kdtree
+from mathutils import Vector, Matrix, Quaternion, kdtree
 
 # ---------------------------------------------------------------
 # パラメータ（毎日いじる用）
@@ -46,7 +47,20 @@ RESOLUTION = (1080, 1350)                # SNS向け 4:5
 SAMPLES = 128
 TURNTABLE = False                        # True で120フレームの回転アニメ
 
-R = 1.0                                  # 球の半径
+# 基板の回路パターン
+CIRCUIT_SEED = 11                        # 配線のランダムの種（変えると模様が変わる）
+CHIP_COUNT = 9                           # IC チップの数（両側からバスが伸びる）
+SURFACE_BUSES = 1500                     # パネル上の配線バスの数（試行回数）
+SMD_COUNT = 70                           # 小さなチップ部品の数
+GROOVE_TRACES = 80                       # 発光する細い溝の配線の数（試行回数）
+CORE_TRACES = 3000                       # 溝の奥のコアの回路の数（試行回数）
+TRACE_WIDTH = 0.0042                     # 配線の半幅
+TRACE_PITCH = 0.017                      # バスの配線の間隔
+TRACE_GLOW_RATIO = 0.3                   # 白いパネル上で光る配線の割合
+TRACE_METAL = (0.32, 0.34, 0.38, 1.0)    # 光らない配線の色（ガンメタル）
+GROOVE_WIDTH = 0.011                     # 発光溝の半幅
+
+R = 1.0                                 # 球の半径
 CENTER_Z = 1.0                           # 球の中心の高さ（床に接地）
 LENS_DIR = (58.0, 2.0)                   # レンズの向き（経度, 緯度：0,0 がカメラ側）
 LENS_HOLE = 0.37                         # レンズ穴の半径
@@ -239,7 +253,7 @@ def core_material():
     nt.links.new(vor.outputs["Distance"], ramp.inputs["Fac"])
     col = set_input(b, ["Emission Color", "Emission"], (0, 0, 0, 1))
     nt.links.new(ramp.outputs["Color"], col)
-    set_input(b, ["Emission Strength"], 2.5)
+    set_input(b, ["Emission Strength"], 0.6)
     return mat
 
 
@@ -300,6 +314,10 @@ class ShellField:
             seam_pts += [sph(lon * 0.5, lat) for lon in range(-360, 360)]
         self.groups.append((make_kd(seam_pts), SEAM_WIDTH))
         self.lens = sph(*LENS_DIR)
+
+    def add_group(self, points, w):
+        if points:
+            self.groups.append((make_kd(points), w))
 
     def sdf(self, p):
         p = p.normalized()
@@ -552,6 +570,318 @@ def build_decals(field, parent):
     obj.data.materials.append(mat)
 
 
+# ---------------------------------------------------------------
+# 基板の回路パターン
+#   球面上を「直進 → 45°曲がる」で歩かせる配線を、並行のバスとして生やす。
+#   進行方向は3Dの接ベクトルで持つので、極の近くでも歪まない。
+# ---------------------------------------------------------------
+class Avoid:
+    """置いた配線との最小距離を調べる"""
+
+    def __init__(self):
+        self.pts, self.kd = [], None
+
+    def add(self, pts):
+        self.pts += pts
+        self.kd = make_kd(self.pts) if self.pts else None
+
+    def dist(self, p):
+        return self.kd.find(p)[2] if self.kd else 9.0
+
+
+def tangent(p, h):
+    return (h - p * h.dot(p)).normalized()
+
+
+def walk(rng, start, heading, ok, segs=(2, 5), seg_len=(0.05, 0.2), ds=0.004):
+    """直進と45°の折れを繰り返す。ok(q) が False の点で止まる"""
+    p = start.normalized()
+    h = tangent(p, heading)
+    pts = [p.copy()]
+    cum = 0
+    for _ in range(rng.randint(*segs)):
+        for _ in range(max(1, int(rng.uniform(*seg_len) / ds))):
+            q = (p + h * ds).normalized()
+            if not ok(q):
+                return pts
+            h = tangent(q, h)
+            p = q
+            pts.append(p.copy())
+        turn = rng.choice((-45, 45))
+        if abs(cum + turn) > 90:   # 元の向きから90°以上は曲げない（基板らしく）
+            turn = -turn
+        cum += turn
+        h = tangent(p, Quaternion(p, math.radians(turn)) @ h)
+    return pts
+
+
+def path_len(pts):
+    return sum((pts[i + 1] - pts[i]).length for i in range(len(pts) - 1))
+
+
+def ribbon(bm, pts, hw, r_top, r_bot):
+    """球面に沿った平たい帯（配線）"""
+    prev = None
+    n = len(pts)
+    for i, p in enumerate(pts):
+        t = (pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized()
+        side = p.cross(t).normalized()
+        a, b = (p + side * hw).normalized(), (p - side * hw).normalized()
+        ring = [bm.verts.new(a * r_bot), bm.verts.new(a * r_top),
+                bm.verts.new(b * r_top), bm.verts.new(b * r_bot)]
+        if prev:
+            for j in range(3):
+                bm.faces.new((prev[j], ring[j], ring[j + 1], prev[j + 1]))
+        prev = ring
+
+
+def disc(bm, p, rad, r_top, r_bot, seg=16):
+    """球面に沿った円盤（パッド）"""
+    n, east, north = tangent_frame(p)
+    top, bot = [], []
+    for i in range(seg):
+        a = 2 * math.pi * i / seg
+        d = (n + (east * math.cos(a) + north * math.sin(a)) * rad).normalized()
+        top.append(bm.verts.new(d * r_top))
+        bot.append(bm.verts.new(d * r_bot))
+    bm.faces.new(top)
+    for i in range(seg):
+        j = (i + 1) % seg
+        bm.faces.new((bot[i], bot[j], top[j], top[i]))
+
+
+def box_on_sphere(bm, c, n, u, v, hu, hv, h0, h1):
+    """球面上 c に、接平面に沿った直方体（u, v 方向の半幅、法線方向 h0〜h1）"""
+    pts = []
+    for hz in (h0, h1):
+        for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            pts.append(bm.verts.new(c + u * (su * hu) + v * (sv * hv) + n * hz))
+    for idx in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+        bm.faces.new([pts[i] for i in idx])
+
+
+class Circuits:
+    def __init__(self, field):
+        self.field = field
+        self.rng = random.Random(CIRCUIT_SEED)
+        self.avoid = Avoid()
+        self.grooves = []       # 発光溝の配線
+        self.traces = []        # (点列, 種類) パネル上の配線
+        self.pads = []          # (点, 種類)
+        self.chips = []         # (中心, n, east, north)
+        self.make_grooves()
+
+    def rand_point(self, lat_max=0.93):
+        while True:
+            v = Vector([self.rng.gauss(0, 1) for _ in range(3)]).normalized()
+            if abs(v.z) < lat_max:
+                return v
+
+    def rand_heading(self, p):
+        n, east, north = tangent_frame(p)
+        a = math.radians(self.rng.choice((0, 90, 180, 270, 45, 135)))
+        return east * math.cos(a) + north * math.sin(a)
+
+    # --- 発光する細い溝（装甲を切る前に作り、距離場に足す） ---
+    def make_grooves(self):
+        f = self.field
+        av = Avoid()
+        for _ in range(GROOVE_TRACES):
+            p = self.rand_point(0.8)
+            if f.sdf(p) < 0.06 or av.dist(p) < 0.12:
+                continue
+            pts = walk(self.rng, p, self.rand_heading(p),
+                       lambda q: f.sdf(q) > 0.05 and av.dist(q) > 0.07,
+                       segs=(2, 4), seg_len=(0.06, 0.18), ds=0.003)
+            if path_len(pts) < 0.12:
+                continue
+            self.grooves.append(pts)
+            av.add(pts)
+        pads = [g[i] for g in self.grooves for i in (0, -1)]
+        f.add_group([p for g in self.grooves for p in g], GROOVE_WIDTH)
+        f.add_group(pads, GROOVE_WIDTH * 2.0)   # 端は丸いパッド状に広げる
+        print("grooves:", len(self.grooves))
+
+    # --- パネル上の配線 ---
+    def bus(self, start, heading, count, kind_fn, start_pad=True, ok_center=None, segs=(2, 5),
+            seg_len=(0.05, 0.22)):
+        f = self.field
+        half = (count - 1) / 2 * TRACE_PITCH
+        margin = 0.02 + half
+        gap = 0.021 + half
+        ok = ok_center or (lambda q: f.sdf(q) > margin and self.avoid.dist(q) > gap)
+        center = walk(self.rng, start, heading, ok, segs=segs, seg_len=seg_len)
+        if path_len(center) < 0.06:
+            return 0
+        placed = []
+        for k in range(count):
+            off = (k - (count - 1) / 2) * TRACE_PITCH
+            pts = offset_path(center, off, False) if off else list(center)
+            # 隣どうしでパッドがぶつからないよう、1本おきに少し短くする
+            if k % 2 and len(pts) > 12:
+                pts = pts[:-6]
+            good = []
+            for q in pts:
+                if f.sdf(q) < 0.018:
+                    break
+                good.append(q)
+            if len(good) < 6:
+                continue
+            kind = kind_fn(good[0])
+            self.traces.append((good[::2] + [good[-1]], kind))
+            self.pads.append((good[-1], kind))
+            if start_pad:
+                self.pads.append((good[0], kind))
+            placed += good
+        self.avoid.add(placed)
+        return 1
+
+    def make_surface(self, is_black, extra_avoid):
+        f = self.field
+        rng = self.rng
+        self.avoid.add(extra_avoid)
+
+        def kind_fn(p):
+            if is_black(p):
+                return "cyan"
+            return "glow" if rng.random() < TRACE_GLOW_RATIO else "metal"
+
+        # IC チップ：両側からバスを伸ばす
+        tries = 0
+        while len(self.chips) < CHIP_COUNT and tries < 400:
+            tries += 1
+            c = self.rand_point(0.85)
+            if f.sdf(c) < 0.14 or any((c - o[0]).length < 0.35 for o in self.chips):
+                continue
+            if self.avoid.dist(c) < 0.12:
+                continue
+            n, east, north = tangent_frame(c)
+            ang = math.radians(rng.choice((0, 45, 90, 135)))
+            u = east * math.cos(ang) + north * math.sin(ang)
+            v = n.cross(u)
+            count = rng.randint(3, 5)
+            self.chips.append((c, n, u, v, count))
+            for sgn in (1, -1):
+                s = (c + v * sgn * 0.052).normalized()
+                kind = "cyan" if is_black(c) else ("glow" if rng.random() < 0.5 else "metal")
+                self.bus(s, v * sgn, count, lambda p, k=kind: k, start_pad=False,
+                         ok_center=lambda q, c=c: f.sdf(q) > 0.022 + count * TRACE_PITCH / 2 and
+                         (self.avoid.dist(q) > 0.03 + count * TRACE_PITCH / 2), segs=(2, 4))
+            # チップの周りに配線を寄せない
+            self.avoid.add([(c + u * a + v * b).normalized() for a in (-0.06, 0, 0.06) for b in (-0.04, 0, 0.04)])
+
+        # 自由なバス
+        for _ in range(SURFACE_BUSES):
+            p = self.rand_point(0.97)
+            if f.sdf(p) < 0.03 or self.avoid.dist(p) < 0.035:
+                continue
+            count = rng.choice((1, 1, 2, 2, 3, 3, 4, 5, 6))
+            self.bus(p, self.rand_heading(p), count, kind_fn, seg_len=(0.04, 0.26))
+        # 小さなチップ部品（すき間に置く）
+        self.smds = []
+        tries = 0
+        while len(self.smds) < SMD_COUNT and tries < SMD_COUNT * 40:
+            tries += 1
+            p = self.rand_point(0.97)
+            if f.sdf(p) < 0.03 or self.avoid.dist(p) < 0.018:
+                continue
+            if any((p - q[0]).length < 0.03 for q in self.smds):
+                continue
+            n, east, north = tangent_frame(p)
+            a = math.radians(rng.choice((0, 45, 90, 135)))
+            u = east * math.cos(a) + north * math.sin(a)
+            self.smds.append((p, n, u, n.cross(u), rng.random() < 0.25))
+        print("chips:", len(self.chips), "traces:", len(self.traces), "smd:", len(self.smds))
+
+    # --- ジオメトリ ---
+    def build_grooves(self, parent, mats):
+        rad = R - SHELL_THICKNESS * 0.45
+        for i, g in enumerate(self.grooves):
+            col = "cyan" if i % 3 else "magenta"
+            cu = bpy.data.curves.new(f"Groove{i}", "CURVE")
+            cu.dimensions = "3D"
+            cu.bevel_depth = 0.0055
+            cu.bevel_resolution = 2
+            pts = g[::2] + [g[-1]]
+            sp = cu.splines.new("POLY")
+            sp.points.add(len(pts) - 1)
+            for pt, q in zip(sp.points, pts):
+                c = q * rad
+                pt.co = (c.x, c.y, c.z, 1.0)
+            obj = link_obj(f"Groove{i}", cu, parent)
+            obj.data.materials.append(mats[col])
+        bm = bmesh.new()
+        for g in self.grooves:
+            for p in (g[0], g[-1]):
+                disc(bm, p, 0.014, rad + 0.004, rad - 0.01)
+        obj = bm_to_obj("GroovePads", bm, smooth=True, parent=parent)
+        obj.data.materials.append(mats["cyan"])
+
+    def build_surface(self, parent, mats):
+        top, bot = R + 0.0022, R - 0.003
+        groups = {k: bmesh.new() for k in ("metal", "glow", "cyan")}
+        for pts, kind in self.traces:
+            ribbon(groups[kind], pts, TRACE_WIDTH, top, bot)
+        vias = bmesh.new()
+        for p, kind in self.pads:
+            disc(groups[kind], p, 0.0095, top + 0.0002, bot)
+            disc(vias, p, 0.0038, top + 0.0007, bot)
+        for kind, bm in groups.items():
+            obj = bm_to_obj(f"Traces_{kind}", bm, parent=parent)
+            obj.data.materials.append(mats[kind])
+        obj = bm_to_obj("Vias", vias, parent=parent)
+        obj.data.materials.append(mats["via"])
+        # IC チップ（黒いパッケージ＋両側のピン＋1番ピンの印）
+        body, pins, dots = bmesh.new(), bmesh.new(), bmesh.new()
+        for c, n, u, v, count in self.chips:
+            cc = c * R
+            box_on_sphere(body, cc, n, u, v, 0.07, 0.038, -0.006, 0.014)
+            for sgn in (1, -1):
+                for k in range(count):
+                    a = (k - (count - 1) / 2) * TRACE_PITCH
+                    box_on_sphere(pins, cc + u * a + v * sgn * 0.044, n, u, v, 0.0045, 0.008, -0.004, 0.006)
+            box_on_sphere(dots, cc + u * -0.05 + v * 0.02, n, u, v, 0.005, 0.005, 0.014, 0.0155)
+        for p, n, u, v, lit in self.smds:
+            cc = p * R
+            box_on_sphere(dots if lit else body, cc, n, u, v, 0.0085, 0.0055, -0.003, 0.0065)
+            for sgn in (1, -1):
+                box_on_sphere(pins, cc + u * sgn * 0.011, n, u, v, 0.0028, 0.0055, -0.003, 0.006)
+        for name, bm, key in (("ChipBody", body, "chip"), ("ChipPins", pins, "pin"), ("ChipDot", dots, "glow")):
+            obj = bm_to_obj(name, bm, parent=parent)
+            obj.data.materials.append(mats[key])
+
+
+def build_core_circuits(field, parent):
+    """溝の奥（コアの表面）に細かい回路を光らせる。溝の中から見える所だけに置く"""
+    rng = random.Random(CIRCUIT_SEED + 1)
+    rc = R - SHELL_THICKNESS - 0.012 + 0.0015
+    av = Avoid()
+    paths = []
+    for _ in range(CORE_TRACES):
+        p = Vector([rng.gauss(0, 1) for _ in range(3)]).normalized()
+        if field.sdf(p) > -0.004 or av.dist(p) < 0.012:
+            continue
+        n, east, north = tangent_frame(p)
+        a = math.radians(rng.choice((0, 90, 180, 270, 45, 135)))
+        pts = walk(rng, p, east * math.cos(a) + north * math.sin(a),
+                   lambda q: field.sdf(q) < 0.02 and av.dist(q) > 0.01,
+                   segs=(2, 4), seg_len=(0.015, 0.07), ds=0.003)
+        if len(pts) < 6:
+            continue
+        paths.append(pts)
+        av.add(pts)
+    mats = [emission("CoreTraceA", (0.55, 0.12, 1.0, 1), 5.0), emission("CoreTraceB", CYAN, 4.0)]
+    bms = [bmesh.new(), bmesh.new()]
+    for i, pts in enumerate(paths):
+        bm = bms[0 if i % 3 else 1]
+        ribbon(bm, pts, 0.0022, rc + 0.0008, rc - 0.001)
+        disc(bm, pts[-1], 0.0055, rc + 0.001, rc - 0.001, seg=10)
+    for i, bm in enumerate(bms):
+        obj = bm_to_obj(f"CoreCircuit{i}", bm, parent=parent)
+        obj.data.materials.append(mats[i])
+    print("core traces:", len(paths))
+
+
 def build_stage():
     """床から奥へ立ち上がる白いホリゾント"""
     bm = bmesh.new()
@@ -681,10 +1011,39 @@ def main():
     metal = principled("Metal", (0.75, 0.76, 0.8, 1), 0.22, metallic=1.0)
 
     field = ShellField()
-    build_shell(field, ball, [white, black, rim])
+    circuits = Circuits(field)          # 発光溝を距離場に足してから装甲を切る
+    shell = build_shell(field, ball, [white, black, rim])
     build_core(ball)
+    build_core_circuits(field, ball)
     build_tubes(field, ball)
+    glow = {"cyan": emission("GlowCyan2", CYAN, GLOW_STRENGTH),
+            "magenta": emission("GlowMagenta2", MAGENTA, GLOW_STRENGTH)}
+    circuits.build_grooves(ball, glow)
     build_lens(ball, black, metal)
+
+    # 黒いパネルの上かどうか（装甲の面の中心から最寄りを引く）
+    me = shell.data
+    kd = make_kd([p.center.normalized() for p in me.polygons])
+    mat_idx = [p.material_index for p in me.polygons]
+
+    def is_black(p):
+        return mat_idx[kd.find(p.normalized())[1]] == 1
+
+    decal_avoid = []
+    for lon, lat, _k in DECALS:
+        d = sph(lon, lat)
+        n, east, north = tangent_frame(d)
+        decal_avoid += [(d + east * a + north * b).normalized()
+                        for a in (-0.06, 0, 0.06) for b in (-0.05, 0, 0.05)]
+    circuits.make_surface(is_black, decal_avoid)
+    circuits.build_surface(ball, {
+        "metal": principled("TraceMetal", TRACE_METAL, 0.3, metallic=0.85),
+        "glow": emission("TraceGlow", DECAL_COLOR, 5.0),
+        "cyan": emission("TraceCyan", CYAN, 6.0),
+        "via": principled("Via", (0.02, 0.02, 0.025, 1), 0.4),
+        "chip": principled("ChipBody", (0.015, 0.016, 0.02, 1), 0.35, coat=0.4),
+        "pin": principled("ChipPin", (0.8, 0.78, 0.72, 1), 0.25, metallic=1.0),
+    })
     build_decals(field, ball)
     build_stage()
     build_lights_camera()
