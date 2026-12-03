@@ -27,13 +27,19 @@ from mathutils import Vector, Matrix, Quaternion, kdtree
 # ---------------------------------------------------------------
 # パラメータ（毎日いじる用）
 # ---------------------------------------------------------------
-CYAN = (0.0, 0.72, 1.0, 1.0)             # 発光チューブ1（シアン）
-MAGENTA = (1.0, 0.08, 0.85, 1.0)         # 発光チューブ2（マゼンタ）
+CYAN = (0.0, 0.55, 1.0, 1.0)             # 発光チューブ1（シアン）
+MAGENTA = (0.85, 0.0, 1.0, 1.0)          # 発光チューブ2（マゼンタ寄りの紫）
 LENS_COLOR = (1.0, 0.32, 0.04, 1.0)      # レンズの発光（オレンジ）
 DECAL_COLOR = (0.05, 0.4, 1.0, 1.0)      # パネルのマーキング（青）
-GLOW_STRENGTH = 12.0                    # チューブの発光の強さ
+GLOW_STRENGTH = 22.0                     # チューブの芯の発光の強さ
+NEON_EDGE = 0.18                         # チューブの縁の明るさ（芯に対する比。低いほど色が濃い）
+NEON_HOT = 0.1                           # 芯を白に寄せる量（0で色のまま）
+BLOOM_STRENGTH = 1.0                     # ブルーム（光のにじみ）の強さ
+BLOOM_SIZE = 0.45                        # ブルームの広がり
+BLOOM_THRESHOLD = 6.0                    # これより明るい所だけにじませる（白いパネルは光らせない）
+SATURATION = 1.25                        # 仕上げの彩度
 LENS_STRENGTH = 7.0                      # レンズの発光の強さ
-PANEL_COLOR = (0.7, 0.71, 0.74, 1.0)    # 白い装甲パネル
+PANEL_COLOR = (0.6, 0.61, 0.64, 1.0)    # 白い装甲パネル
 BLACK_COLOR = (0.012, 0.013, 0.016, 1.0) # 黒いパネル
 CORE_COLOR = (0.02, 0.012, 0.04, 1.0)    # 溝の奥のコア
 SHELL_THICKNESS = 0.045                  # 装甲の厚み
@@ -237,6 +243,43 @@ def emission(name, color, strength):
     return mat
 
 
+def neon(name, color, strength=None):
+    """ネオン管：正面（芯）は白に近く明るく、縁は濃い色で暗め。
+    AgX は明るい発光ほど色が抜けるので、縁の色を残して色の濃さを出す"""
+    strength = GLOW_STRENGTH if strength is None else strength
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.35
+    # 正面ほど 1 になる係数
+    inv = nt.nodes.new("ShaderNodeMath")
+    inv.operation = "SUBTRACT"
+    inv.inputs[0].default_value = 1.0
+    nt.links.new(lw.outputs["Facing"], inv.inputs[1])
+    pw = nt.nodes.new("ShaderNodeMath")
+    pw.operation = "POWER"
+    pw.inputs[1].default_value = 2.0
+    nt.links.new(inv.outputs[0], pw.inputs[0])
+    hot = tuple(c + (1 - c) * NEON_HOT for c in color[:3]) + (1.0,)
+    col = nt.nodes.new("ShaderNodeMix")
+    col.data_type = "RGBA"
+    col.inputs[6].default_value = color
+    col.inputs[7].default_value = hot
+    nt.links.new(pw.outputs[0], col.inputs[0])
+    st = nt.nodes.new("ShaderNodeMapRange")
+    st.inputs["To Min"].default_value = strength * NEON_EDGE
+    st.inputs["To Max"].default_value = strength
+    nt.links.new(pw.outputs[0], st.inputs["Value"])
+    em = nt.nodes.new("ShaderNodeEmission")
+    nt.links.new(col.outputs[2], em.inputs["Color"])
+    nt.links.new(st.outputs[0], em.inputs["Strength"])
+    nt.links.new(em.outputs[0], out.inputs["Surface"])
+    return mat
+
+
 def core_material():
     """溝の奥：暗い金属に、紫の回路っぽい光をうっすら"""
     mat = principled("Core", CORE_COLOR, 0.3, metallic=0.7)
@@ -413,8 +456,8 @@ def build_core(parent):
 
 
 def build_tubes(field, parent):
-    mats = {"cyan": emission("GlowCyan", CYAN, GLOW_STRENGTH),
-            "magenta": emission("GlowMagenta", MAGENTA, GLOW_STRENGTH)}
+    mats = {"cyan": neon("GlowCyan", CYAN),
+            "magenta": neon("GlowMagenta", MAGENTA)}
     rad = R - SHELL_THICKNESS * 0.55
     for name, _pts, w, closed, tubes in CHANNELS:
         dense, closed = field.paths[name]
@@ -439,7 +482,7 @@ def build_tubes(field, parent):
             cyclic = closed and all(keep)
             cu = bpy.data.curves.new(f"Tube_{name}", "CURVE")
             cu.dimensions = "3D"
-            cu.bevel_depth = min(0.016, w * 0.42) if len(tubes) == 1 else 0.015
+            cu.bevel_depth = min(0.02, w * 0.5) if len(tubes) == 1 else 0.02
             cu.bevel_resolution = 3
             for run in runs:
                 if len(run) < 2:
@@ -870,7 +913,7 @@ def build_core_circuits(field, parent):
             continue
         paths.append(pts)
         av.add(pts)
-    mats = [emission("CoreTraceA", (0.55, 0.12, 1.0, 1), 5.0), emission("CoreTraceB", CYAN, 4.0)]
+    mats = [emission("CoreTraceA", (0.5, 0.0, 1.0, 1), 4.0), emission("CoreTraceB", CYAN, 3.5)]
     bms = [bmesh.new(), bmesh.new()]
     for i, pts in enumerate(paths):
         bm = bms[0 if i % 3 else 1]
@@ -927,7 +970,7 @@ def build_lights_camera():
         return lo
 
     area("Key", (-3.2, -3.4, 4.6), 450, 3.0, (1.0, 0.98, 0.96))
-    area("Fill", (4.0, -3.0, 2.2), 120, 3.0, (0.92, 0.95, 1.0))
+    area("Fill", (4.0, -3.0, 2.2), 50, 3.0, (0.92, 0.95, 1.0))
     area("Top", (0.5, 0.5, 5.0), 150, 2.0)
     area("Rim", (2.6, 3.0, 2.6), 500, 1.0, (0.85, 0.9, 1.0))
     # 背景を白く飛ばす
@@ -986,7 +1029,46 @@ def setup_render(res, samples):
     world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     bg.inputs["Color"].default_value = (0.9, 0.92, 1.0, 1)
-    bg.inputs["Strength"].default_value = 0.3
+    bg.inputs["Strength"].default_value = 0.22
+
+
+def setup_compositor():
+    """色付きのブルーム（Glare）と彩度アップ。Blender 5.x はノードグループ、4.x は scene.node_tree"""
+    sc = bpy.context.scene
+    if hasattr(sc, "compositing_node_group"):
+        nt = bpy.data.node_groups.new("Compositing", "CompositorNodeTree")
+        nt.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        sc.compositing_node_group = nt
+        out = nt.nodes.new("NodeGroupOutput")
+        out_sock = out.inputs[0]
+    else:
+        sc.use_nodes = True
+        nt = sc.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("CompositorNodeComposite")
+        out_sock = out.inputs["Image"]
+    rl = nt.nodes.new("CompositorNodeRLayers")
+    glare = nt.nodes.new("CompositorNodeGlare")
+    if "Type" in glare.inputs:          # 5.x：設定はソケット
+        glare.inputs["Type"].default_value = "Bloom"
+        glare.inputs["Quality"].default_value = "High"
+        glare.inputs["Threshold"].default_value = BLOOM_THRESHOLD
+        glare.inputs["Strength"].default_value = BLOOM_STRENGTH
+        glare.inputs["Size"].default_value = BLOOM_SIZE
+        if "Saturation" in glare.inputs:
+            glare.inputs["Saturation"].default_value = 1.3
+    else:                               # 4.x：設定はプロパティ
+        glare.glare_type = "BLOOM" if "BLOOM" in [e.identifier for e in glare.bl_rna.properties["glare_type"].enum_items] else "FOG_GLOW"
+        glare.quality = "HIGH"
+        glare.threshold = BLOOM_THRESHOLD
+        glare.size = 8
+        if hasattr(glare, "strength"):
+            glare.strength = BLOOM_STRENGTH
+    hs = nt.nodes.new("CompositorNodeHueSat")
+    hs.inputs["Saturation"].default_value = SATURATION
+    nt.links.new(rl.outputs["Image"], glare.inputs["Image"])
+    nt.links.new(glare.outputs[0], hs.inputs["Image"])
+    nt.links.new(hs.outputs[0], out_sock)
 
 
 # ---------------------------------------------------------------
@@ -1007,7 +1089,7 @@ def main():
 
     white = principled("PanelWhite", PANEL_COLOR, 0.25, coat=0.6)
     black = principled("PanelBlack", BLACK_COLOR, 0.25, coat=0.5)
-    rim = principled("PanelRim", (0.32, 0.33, 0.36, 1), 0.45)
+    rim = principled("PanelRim", (0.012, 0.012, 0.016, 1), 0.2, coat=0.6)   # 溝の壁は黒（光を際立たせる）
     metal = principled("Metal", (0.75, 0.76, 0.8, 1), 0.22, metallic=1.0)
 
     field = ShellField()
@@ -1016,8 +1098,8 @@ def main():
     build_core(ball)
     build_core_circuits(field, ball)
     build_tubes(field, ball)
-    glow = {"cyan": emission("GlowCyan2", CYAN, GLOW_STRENGTH),
-            "magenta": emission("GlowMagenta2", MAGENTA, GLOW_STRENGTH)}
+    glow = {"cyan": neon("GlowCyan2", CYAN),
+            "magenta": neon("GlowMagenta2", MAGENTA)}
     circuits.build_grooves(ball, glow)
     build_lens(ball, black, metal)
 
@@ -1038,8 +1120,8 @@ def main():
     circuits.make_surface(is_black, decal_avoid)
     circuits.build_surface(ball, {
         "metal": principled("TraceMetal", TRACE_METAL, 0.3, metallic=0.85),
-        "glow": emission("TraceGlow", DECAL_COLOR, 5.0),
-        "cyan": emission("TraceCyan", CYAN, 6.0),
+        "glow": emission("TraceGlow", DECAL_COLOR, 3.0),
+        "cyan": emission("TraceCyan", CYAN, 3.5),
         "via": principled("Via", (0.02, 0.02, 0.025, 1), 0.4),
         "chip": principled("ChipBody", (0.015, 0.016, 0.02, 1), 0.35, coat=0.4),
         "pin": principled("ChipPin", (0.8, 0.78, 0.72, 1), 0.25, metallic=1.0),
@@ -1048,6 +1130,7 @@ def main():
     build_stage()
     build_lights_camera()
     setup_render(res, samples)
+    setup_compositor()
 
     if "--render" in argv:
         out = argv[argv.index("--render") + 1]
