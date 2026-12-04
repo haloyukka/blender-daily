@@ -35,6 +35,23 @@ blender --background --python luna_base_model.py -- --turnaround turnaround.png
 
 `--preview` を付けると試しレンダリング（540×675・24サンプル、三面図は16サンプル）になる。
 
+## スカルプト用の .blend
+
+`luna_sculpt_base.blend` は、Blenderのスカルプトモードで仕上げるための土台です。パーツごとに1つのオブジェクトにまとめ、スケールと親子関係を解消し、モディファイアも適用してあります。画像テクスチャは .blend の中に入っています。
+
+| オブジェクト | 内容 | 頂点数 |
+|---|---|---|
+| Skin | 顔・体・腕・脚（顔の印刷テクスチャ付き） | 約21万 |
+| Hair_Front / Hair_Side / Hair_Back / Hair_Buns | 前髪・横髪・後ろ髪・お団子 | 約3.7万 / 2.2万 / 8.1万 / 3.4万 |
+| Hoodie / Shirt / Skirt | パーカー・シャツ・スカート | 約3.7万 / 2.9万 / 2.6万 |
+| Legwear / Boots / Accessories | ソックス・ブーツ・チョーカーなど | 約1万 / 2.9万 / 0.2万 |
+
+作り直すときは次のコマンドを使います。
+
+```
+blender --background --python luna_base_model.py -- --export-blend luna_sculpt_base.blend
+```
+
 ## 調整できるパラメータ
 
 | 変数 | 意味 | 既定値 |

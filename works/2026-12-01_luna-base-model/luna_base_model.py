@@ -7,6 +7,8 @@ Blender制作日記 2026-12-01 : ルナのベースモデル (Luna Base Model)
     blender --background --python luna_base_model.py -- --render out.png
   試しレンダリング（540x675 / 24サンプル）:
     blender --background --python luna_base_model.py -- --render out.png --preview
+  スカルプト用 .blend（パーツごとに分けてモディファイア適用済み）:
+    blender --background --python luna_base_model.py -- --export-blend luna_sculpt_base.blend
   三面図（正面・横・後ろを横に並べた1枚）:
     blender --background --python luna_base_model.py -- --turnaround turnaround.png
 
@@ -1225,6 +1227,74 @@ def render_turnaround(out, size=(600, 1100), samples=48):
 
 
 # ---------------------------------------------------------------
+# ---------------------------------------------------------------
+# スカルプト用 .blend の書き出し
+# ---------------------------------------------------------------
+SCULPT_GROUPS = [
+    ("Skin", ("Skin", "Head", "Hips")),
+    ("Hair_Front", ("Bang", "Fly")),
+    ("Hair_Side", ("Side", "FlySide")),
+    ("Hair_Back", ("Back", "Crown", "HairCap")),
+    ("Hair_Buns", ("Bun", "BunRoot", "BunSwirl")),
+    ("Hoodie", ("Hoodie", "Hood", "Cord", "CordTip", "Cuff", "HemRib", "Pocket", "Sleeve",
+                "SleeveGlow", "FrontGlow")),
+    ("Shirt", ("Shirt", "PrintBand", "PrintCat", "PrintFrame", "PrintImage")),
+    ("Skirt", ("Skirt", "Waistband")),
+    ("Legwear", ("Sock",)),
+    ("Boots", ("Boot", "BootPanel", "Sole", "SoleGlow", "Lace")),
+    ("Accessories", ("Choker", "Pendant", "Bail", "Earring", "EarPost")),
+]
+
+
+def export_sculpt_blend(path):
+    """パーツごとに1オブジェクトにまとめ、変形・モディファイアを適用して .blend に保存する。
+    スカルプトモードでそのまま触れるように、親子関係とスケールを解消しておく"""
+    import re
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    groups = {}
+    for ob in meshes:
+        base = re.sub(r"[\d\.]+$", "", ob.name)
+        for gname, prefixes in SCULPT_GROUPS:
+            if base in prefixes:
+                groups.setdefault(gname, []).append(ob)
+                break
+        else:
+            print("  (対象外)", ob.name)     # 台座など
+            ob.hide_set(True)
+    for ob in meshes:
+        if ob.modifiers:
+            apply_modifiers(ob)
+    for ob in meshes:                   # ワールド位置に焼き込み、親を外す
+        mw = ob.matrix_world.copy()
+        ob.data.transform(mw)
+        ob.parent = None
+        ob.matrix_world = Matrix.Identity(4)
+    sculpt = bpy.data.collections.new("Sculpt")
+    bpy.context.scene.collection.children.link(sculpt)
+    for gname, obs in groups.items():
+        with bpy.context.temp_override(active_object=obs[0], selected_editable_objects=obs,
+                                       selected_objects=obs, object=obs[0]):
+            bpy.ops.object.join()
+        joined = obs[0]
+        joined.name = gname
+        joined.data.name = gname
+        for c in list(joined.users_collection):
+            c.objects.unlink(joined)
+        sculpt.objects.link(joined)
+        for p_ in joined.data.polygons:
+            p_.use_smooth = True
+    for img in bpy.data.images:
+        if img.type == "IMAGE" and img.size[0] and not img.filepath and not img.packed_file:
+            img.pack()
+    bpy.ops.wm.save_as_mainfile(filepath=path, compress=True)
+    for gname, obs in groups.items():
+        o = bpy.data.objects[gname]
+        print("  %-12s %7d verts" % (gname, len(o.data.vertices)))
+    print("Saved:", path)
+
+
 def main():
     global SAMPLES, RESOLUTION
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -1255,6 +1325,8 @@ def main():
     if "--turnaround" in argv:
         render_turnaround(argv[argv.index("--turnaround") + 1],
                           samples=16 if "--preview" in argv else 48)
+    if "--export-blend" in argv:      # 最後に実行する（モデルを加工するため）
+        export_sculpt_blend(argv[argv.index("--export-blend") + 1])
 
 
 if __name__ == "__main__":
