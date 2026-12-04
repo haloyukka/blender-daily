@@ -53,8 +53,8 @@ GREEN = hex_rgba("#406040")     # スカート
 RED = hex_rgba("#803030")       # チェックの線
 
 SKIN_COLOR = hex_rgba("#F6C9B4")
-HAIR_ROOT = hex_rgba("#2A5F66")   # 髪（根元・影）
-HAIR_TIP = hex_rgba("#5E9C9E")    # 髪（毛先・明るいところ）
+HAIR_ROOT = hex_rgba("#1E4A52")   # 髪（根元・影）
+HAIR_TIP = hex_rgba("#4C9096")    # 髪（毛先・明るいところ）
 BOOT_COLOR = hex_rgba("#1A1D22")
 BACKDROP_COLOR = hex_rgba("#DDE3EC")
 GLOW = 2.0                 # 発光ラインの強さ
@@ -77,7 +77,7 @@ HAIR_GROOVE = 0.35         # 毛束の溝の深さ（0で溝なし）
 HAIR_AO = 0.15             # すき間の暗さ（小さいほど暗い）
 HAIR_FLYAWAY = True        # 遊び毛を付ける
 FACE_PINCH = 0.2          # あごの絞り（小さいほど丸顔）
-EYE_X, EYE_Z = 0.125, -0.085     # 目の中心（頭のローカル）
+EYE_X, EYE_Z = 0.13, -0.09     # 目の中心（頭のローカル）
 
 
 # ---------------------------------------------------------------
@@ -442,9 +442,9 @@ def to_image(name, rgb, alpha=None, repeat=False):
 
 def eye_curves(lx, s, clip):
     """目の形（上の縁・下の縁・上まつげの太さ）。lx は目の中心からの距離で外側が +"""
-    k = lx / (0.078 * s)
-    top = EYE_Z + 0.072 * s - 0.022 * s * k * k
-    bot = EYE_Z - 0.066 * s + 0.018 * s * k * k
+    k = lx / (0.088 * s)
+    top = EYE_Z + 0.09 * s - 0.026 * s * k * k
+    bot = EYE_Z - 0.084 * s + 0.024 * s * k * k
     w = 0.006 * s + 0.007 * s * clip((lx + 0.07 * s) / (0.15 * s), 0, 1) ** 1.5
     return top, bot, w
 
@@ -479,15 +479,15 @@ def make_face_images():
         ex, ez = side * EYE_X, EYE_Z
         lx = (X - ex) * side
         top, bot, w = eye_curves(lx, s, np.clip)
-        inside = np.clip((0.078 * s - np.abs(lx - 0.003)) / px, 0, 1)
+        inside = np.clip((0.088 * s - np.abs(lx - 0.003)) / px, 0, 1)
         sclera = inside * np.clip((top - Z) / px, 0, 1) * np.clip((Z - bot) / px, 0, 1)
         paint(sclera, (0.97, 0.97, 0.98))
         # 瞳：上が深いティール、下が明るいミント
-        icx, icz, irx, irz = ex + side * 0.002, ez - 0.004 * s, 0.058 * s, 0.072 * s
+        icx, icz, irx, irz = ex + side * 0.002, ez - 0.004 * s, 0.076 * s, 0.088 * s
         iris = ell(icx, icz, irx, irz) * sclera
         t = np.clip((Z - (icz - irz)) / (2 * irz), 0, 1)[..., None]
         deep = np.array((0.004, 0.06, 0.07), np.float32)
-        light = np.array((0.30, 0.85, 0.78), np.float32)
+        light = np.array((0.42, 0.92, 0.84), np.float32)
         col = light * (1 - t) + deep * t
         rgb[:] = rgb * (1 - iris[..., None]) + col * iris[..., None]
         alpha[:] = np.maximum(alpha, iris)
@@ -512,33 +512,33 @@ def make_face_images():
         paint(runes, (0.55, 1.0, 0.95), 0.6)
         glow[:] += teal * runes[..., None] * 0.8
         # 瞳孔
-        paint(ell(icx, icz + 0.004, 0.02 * s, 0.028 * s) * sclera, (0.0, 0.02, 0.025))
+        paint(ell(icx, icz + 0.004, 0.024 * s, 0.034 * s) * sclera, (0.0, 0.02, 0.025))
         # 上まつげの影
         shade = np.clip((Z - (top - 0.016 * s)) / (0.016 * s), 0, 1) * sclera
         paint(shade, (0.25, 0.35, 0.40), 0.5)
         # ハイライト
-        paint(ell(icx - side * 0.022 * s, icz + 0.03 * s, 0.018 * s, 0.021 * s) * sclera, (1, 1, 1))
-        paint(ell(icx + side * 0.02 * s, icz - 0.034 * s, 0.008 * s, 0.008 * s) * sclera, (1, 1, 1))
+        paint(ell(icx - side * 0.026 * s, icz + 0.036 * s, 0.027 * s, 0.031 * s) * sclera, (1, 1, 1))
+        paint(ell(icx + side * 0.028 * s, icz - 0.045 * s, 0.011 * s, 0.011 * s) * sclera, (1, 1, 1))
         # 上まつげ：太く、目尻で2本はねる
-        lash_in = np.clip((0.086 * s - np.abs(lx - 0.005)) / px, 0, 1)
+        lash_in = np.clip((0.097 * s - np.abs(lx - 0.005)) / px, 0, 1)
         paint(band(Z - (top + w * 0.55), w) * lash_in, lash_col)
         for j, (dz, slope, ln) in enumerate(((0.035, 0.55, 0.022), (0.012, 0.25, 0.024))):
-            x0 = 0.077 * s
+            x0 = 0.087 * s
             rel = lx - x0
             thick = 0.004 * s * np.clip(1 - rel / (ln * s), 0, 1)
             fl = band(Z - (ez + dz * s + slope * rel), thick)
             fl *= np.clip((rel + 0.004) / px, 0, 1) * np.clip((ln * s - rel) / px, 0, 1)
             paint(fl, lash_col)
         # 下まぶた：目尻に短い線だけ
-        paint(band(Z - (bot - 0.002), 0.0018 * s) * np.clip((lx - 0.035 * s) / (0.02 * s), 0, 1)
-              * np.clip((0.074 * s - lx) / px, 0, 1), (0.25, 0.18, 0.18), 0.7)
+        paint(band(Z - (bot - 0.002), 0.0018 * s) * np.clip((lx - 0.045 * s) / (0.02 * s), 0, 1)
+              * np.clip((0.084 * s - lx) / px, 0, 1), (0.25, 0.18, 0.18), 0.7)
         # まゆげ（前髪の下から少し見える）
-        brow = band(Z - (ez + 0.118 - 0.01 * ((lx - 0.005) / 0.05) ** 2), 0.003) \
+        brow = band(Z - (ez + 0.135 - 0.01 * ((lx - 0.005) / 0.05) ** 2), 0.003) \
             * np.clip((0.05 - np.abs(lx - 0.005)) / 0.02, 0, 1)
         paint(brow, HAIR_ROOT, 0.85)
         # 頬の赤み
-        bx, bz = side * 0.16, -0.17
-        paint(np.exp(-(((X - bx) / 0.05) ** 2) - (((Z - bz) / 0.025) ** 2)), PINK, 0.45)
+        bx, bz = side * 0.165, -0.175
+        paint(np.exp(-(((X - bx) / 0.055) ** 2) - (((Z - bz) / 0.03) ** 2)), PINK, 0.55)
     # 口：小さな閉じた笑み
     mz = -0.225
     curve = mz + 0.008 * (X / 0.03) ** 2
