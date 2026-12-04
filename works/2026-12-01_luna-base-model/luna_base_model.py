@@ -60,7 +60,7 @@ BACKDROP_COLOR = hex_rgba("#DDE3EC")
 GLOW = 2.0                 # 発光ラインの強さ
 EYE_GLOW = 0.6             # 瞳の発光
 EYE_SIZE = 1.0             # 目の大きさ（倍率）
-SHOW_BACKPACK = False      # リュックを背負わせる（三面図の横・後ろにある）
+SHOW_BACKPACK = True       # リュックを背負わせる（三面図の横・後ろにある）
 EXPOSURE = -0.3
 RESOLUTION = (1080, 1350)  # SNS向け 4:5
 SAMPLES = 128
@@ -572,6 +572,50 @@ def make_plaid_image():
     return to_image("Plaid", rgb.astype(np.float32))
 
 
+def make_cat_image():
+    """シャツの猫グラフィック：ピンク〜紫の背景に、白黒ぶちの猫が寝そべる"""
+    import numpy as np
+    H, W = 192, 282
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    x, y = xx / W, yy / H                      # y は上向き（行0が下）
+
+    def ell(cx, cy, rx, ry, rot=0.0):
+        c, s_ = math.cos(rot), math.sin(rot)
+        dx, dy = (x - cx) * 1.47, (y - cy)
+        u, v = dx * c + dy * s_, -dx * s_ + dy * c
+        return np.clip((1 - (u / rx) ** 2 - (v / ry) ** 2) * 14, 0, 1)
+
+    def tri(p0, p1, p2):
+        def e(a, b, px, py):
+            return (px - a[0]) * (b[1] - a[1]) - (py - a[1]) * (b[0] - a[0])
+        d0, d1, d2 = e(p0, p1, x, y), e(p1, p2, x, y), e(p2, p0, x, y)
+        return ((d0 >= 0) & (d1 >= 0) & (d2 >= 0) | (d0 <= 0) & (d1 <= 0) & (d2 <= 0)).astype(np.float32)
+
+    top = np.array([0.33, 0.16, 0.50], np.float32)
+    bot = np.array([0.99, 0.54, 0.62], np.float32)
+    rgb = top[None, None, :] * y[..., None] + bot[None, None, :] * (1 - y[..., None])
+    rgb = rgb * (1 - 0.12 * ((yy % 6) < 1)[..., None])           # 走査線
+    ink = np.array([0.03, 0.04, 0.05], np.float32)
+    white = np.array([0.93, 0.93, 0.95], np.float32)
+
+    def paint(mask, col):
+        nonlocal rgb
+        rgb = rgb * (1 - mask[..., None]) + np.array(col, np.float32) * mask[..., None]
+
+    body = ell(0.44, 0.42, 0.30, 0.15, 0.08)
+    head = ell(0.76, 0.5, 0.11, 0.10)
+    tail = ell(0.15, 0.34, 0.13, 0.04, -0.7)
+    ears = np.maximum(tri((0.70, 0.56), (0.72, 0.72), (0.78, 0.59)), tri((0.80, 0.58), (0.86, 0.72), (0.86, 0.52)))
+    paws = np.maximum(ell(0.60, 0.26, 0.07, 0.035, 0.3), ell(0.30, 0.27, 0.07, 0.035, -0.2))
+    paint(np.maximum(np.maximum(body, head), np.maximum(np.maximum(tail, paws), ears)), white)
+    paint(ell(0.38, 0.47, 0.13, 0.08, 0.2) * body, ink)               # 背中のぶち
+    paint(ell(0.80, 0.56, 0.05, 0.06) * head, ink)                    # 顔のぶち
+    paint(tail * (x < 0.14), ink)
+    paint(ell(0.83, 0.50, 0.012, 0.012), (0.2, 1.0, 0.9))             # 目
+    paint(ell(0.74, 0.50, 0.012, 0.012), (0.2, 1.0, 0.9))
+    return to_image("PrintCat", rgb.astype(np.float32))
+
+
 def make_materials():
     face, glow = make_face_images()
     mats = {
@@ -589,11 +633,11 @@ def make_materials():
         "metal": principled("Metal", (0.8, 0.82, 0.85, 1), 0.25, metallic=1.0),
         "choker": principled("Choker", (0.01, 0.01, 0.012, 1), 0.35, coat=0.4),
         "print": principled("Print", PINK, 0.6),
-        "printbg": principled("PrintBG", (0.12, 0.16, 0.24, 1), 0.7),
+        "printbg": image_material("PrintBG", make_cat_image(), 0.6),
         "printcat": principled("PrintCat", (0.85, 0.85, 0.88, 1), 0.7),
         "base": principled("Base", (0.92, 0.92, 0.94, 1), 0.3, coat=0.3),
         "backdrop": principled("Backdrop", BACKDROP_COLOR, 0.9, spec=0.2),
-        "pack": principled("Pack", (0.04, 0.05, 0.055, 1), 0.7),
+        "pack": principled("Pack", (0.025, 0.032, 0.036, 1), 0.6),
     }
     add_noise_bump(mats["hoodie"], 800.0, 0.05)
     add_noise_bump(mats["rib"], 900.0, 0.1, stretch=(1, 1, 0.05))
@@ -752,20 +796,14 @@ def build_hair(mats, head):
     subsurf(cap, 1, 2)
 
     i = 0
-    # 前髪：毛先を尖らせ、長短を交互に。2層にずらして重ねる
-    for layer, (n_b, span, r0, wid) in enumerate(((9, 62, 0.362, 0.16), (6, 50, 0.376, 0.12))):
+    # 前髪：ぱっつん。毛先は丸く切りそろえ、房の間に細い溝を入れる
+    for layer, (n_b, span, r0, wid) in enumerate(((11, 62, 0.362, 0.125), (8, 54, 0.376, 0.10))):
         for k in range(n_b):
             az = -span + k * 2 * span / (n_b - 1)
-            edge = (abs(az) / 62) ** 2
-            longer = (k + layer) % 2 == 0
-            el_end = (1 if longer else 9) + 4 * edge + rnd.uniform(-1.5, 1.5)
-            if layer == 1:
-                el_end += 3
-            toward = -math.copysign(1, az) * (4 if abs(az) > 8 else 0)   # 毛先は少し中央へ
-            pts = path(az * 0.55, 68, az * 1.02 + toward, el_end, r0, r0 + 0.022,
-                       bulge=0.014, flick=-0.008)
-            lock("Bang%d" % i, pts, wid * rnd.uniform(0.9, 1.1), 0.036, hm, head,
-                 taper=0.72, tip=0.0, grooves=3 if wid > 0.14 else 2, bend=0.18)
+            el_end = 6 - 5 * (abs(az) / 62) ** 2 + rnd.uniform(-0.8, 0.8) + (2.5 if layer else 0)
+            pts = path(az * 0.55, 68, az * 1.02, el_end, r0, r0 + 0.022, bulge=0.014, flick=-0.006)
+            lock("Bang%d" % i, pts, wid * rnd.uniform(0.95, 1.05), 0.036, hm, head,
+                 taper=0.88, tip=0.55, grooves=2, bend=0.15)
             i += 1
     # 触角のような細い毛：前髪の上から目の横へS字に流す
     if HAIR_FLYAWAY:
@@ -875,6 +913,10 @@ def build_shirt(mats):
     def plate(name, w, h, mat, z=0.0, dz=0.0):
         bm = bmesh.new()
         bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=0.5)
+        uv = bm.loops.layers.uv.verify()
+        for f in bm.faces:
+            for l in f.loops:
+                l[uv].uv = (l.vert.co.x + 0.5, l.vert.co.y + 0.5)
         for v in bm.verts:
             v.co.x *= w
             v.co.y *= h
@@ -882,16 +924,7 @@ def build_shirt(mats):
             v.co.z += dz
         return mesh_from_bm(name, bm, mat, pr)
     plate("PrintFrame", 0.1, 0.1, mats["print"], 0.0, 0.0005)
-    plate("PrintImage", 0.088, 0.06, mats["printbg"], 0.0, 0.0012)
-    # 寝そべる猫をイメージした抽象的な白い形
-    for (x, y, rx, ry) in ((-0.012, -0.004, 0.022, 0.009), (0.016, 0.004, 0.009, 0.008), (-0.035, -0.006, 0.006, 0.004)):
-        bm = bmesh.new()
-        bmesh.ops.create_circle(bm, cap_ends=True, segments=24, radius=1.0)
-        for v in bm.verts:
-            v.co.x = v.co.x * rx + x
-            v.co.y = v.co.y * ry + y
-            v.co.z = 0.0018
-        mesh_from_bm("PrintCat", bm, mats["printcat"], pr)
+    plate("PrintImage", 0.088, 0.06, mats["printbg"], 0.0, 0.0016)
     for txt, y, size in (("CYBER CAT", 0.039, 0.013), ("CYBER CAT 21", -0.04, 0.009)):
         cu = bpy.data.curves.new("PrintText", "FONT")
         cu.body = txt
@@ -1083,7 +1116,32 @@ def build_accessories(mats):
     blob("Pendant", [("ell", (0, -0.033, 1.287), (0.009, 0.004, 0.012), (0, 0.3, 0))],
          mats["metal"], voxel=0.0012, smooth=2)
     if SHOW_BACKPACK:
-        blob("Backpack", [("ell", (0, 0.17, 1.08), (0.13, 0.07, 0.15))], mats["pack"], smooth=6)
+        pm = mats["pack"]
+
+        def rbox(name, c, size, rot=0.0, r=0.02):
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=1.0)
+            for v in bm.verts:
+                v.co.x *= size[0]
+                v.co.y *= size[1]
+                v.co.z *= size[2]
+            bmesh.ops.bevel(bm, geom=list(bm.edges), offset=r, segments=3, affect="EDGES")
+            bmesh.ops.transform(bm, matrix=Matrix.Translation(c) @ Matrix.Rotation(rot, 4, "X"), verts=bm.verts)
+            ob = mesh_from_bm(name, bm, pm)
+            subsurf(ob, 1, 2)
+            return ob
+
+        rbox("Backpack", Vector((0, 0.165, 1.085)), (0.2, 0.1, 0.27), r=0.03)
+        rbox("BackpackLid", Vector((0, 0.172, 1.2)), (0.205, 0.105, 0.075), r=0.025)
+        rbox("BackpackPocket", Vector((0, 0.228, 1.0)), (0.15, 0.045, 0.13), r=0.015)
+        for sx in (-1, 1):                  # 肩ひも
+            pts = polyline([(sx * 0.07, 0.17, 1.2), (sx * 0.085, 0.085, 1.29), (sx * 0.1, -0.02, 1.272),
+                            (sx * 0.1, -0.078, 1.17), (sx * 0.095, -0.082, 1.06)], 30)
+            tube("Strap", pts, 0.011, pm, K=12)
+        # アンテナ：リュックの上から、頭より高くのびる
+        pts = polyline([(0.06, 0.19, 1.235), (0.065, 0.205, 1.4), (0.07, 0.2, 1.62)], 24)
+        tube("Antenna", pts, 0.0035, pm, K=8)
+        blob("AntennaTip", [("ell", (0.07, 0.2, 1.625), (0.007, 0.007, 0.007))], pm, voxel=0.0015, smooth=1)
 
 
 def build_stage(mats):
@@ -1242,7 +1300,7 @@ SCULPT_GROUPS = [
     ("Skirt", ("Skirt", "Waistband")),
     ("Legwear", ("Sock",)),
     ("Boots", ("Boot", "BootPanel", "Sole", "SoleGlow", "Lace")),
-    ("Accessories", ("Choker", "Pendant", "Bail", "Earring", "EarPost")),
+    ("Accessories", ("Choker", "Pendant", "Bail", "Earring", "EarPost", "Backpack", "BackpackLid", "BackpackPocket", "Strap", "Antenna", "AntennaTip")),
 ]
 
 

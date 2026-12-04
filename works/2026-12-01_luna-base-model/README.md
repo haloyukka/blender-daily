@@ -66,7 +66,7 @@ blender --background --python luna_base_model.py -- --export-blend luna_sculpt_b
 | `HAIR_AO` | 毛束のすき間の暗さ | 0.15 |
 | `HAIR_FLYAWAY` | 遊び毛を付ける | True |
 | `HEAD_S` | 頭の大きさ（頭身が変わる） | 0.345 |
-| `SHOW_BACKPACK` | リュックを背負わせる（仮の形） | False |
+| `SHOW_BACKPACK` | リュックを背負わせる（仮の形） | True |
 | `EXPOSURE` | 明るさ | -0.3 |
 | `TURNTABLE` | 120フレームの回転アニメにする | False |
 
@@ -80,3 +80,4 @@ blender --background --python luna_base_model.py -- --export-blend luna_sculpt_b
 - Tシャツの猫のグラフィックは仮の抽象的な形。リュックとアンテナも仮置き（`SHOW_BACKPACK`）
 - 顔が大人っぽく見えたので、あごの絞りを弱めて頬をふくらませ、目を大きく・縦長・低めにした。二重線と下まつげは省くと、フィギュアらしいすっきりした顔になる
 - 髪は太い筒だとヘルメットに見える。薄い三日月形の断面に V 溝を入れたリボン状の毛束を、前髪2層・後ろ髪2層に重ね、毛先を尖らせるとフィギュアらしくなる。尖らせ始める位置（taper）が早いとトゲトゲになるので、毛先の3割くらいで絞る
+- キャラシートに合わせて、前髪をぱっつんに戻し（毛先は丸く切りそろえて溝だけ残す）、バックパック・アンテナ・猫のプリント（numpyで描いた白黒ぶちの猫）を追加した。プリント面にはUVが必要で、付けないと1色にしか見えない
